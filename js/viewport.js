@@ -217,7 +217,7 @@ export class StudioViewport {
 
   _applyProceduralPose(t) {
     const bones = this.currentCompiled?.bones;
-    if (!bones || bones.length < 16) return;
+    if (!bones || bones.length < 7) return;
 
     if (this.poseMode === 'manual') {
       for (let i = 0; i < bones.length; i++) {
@@ -231,6 +231,42 @@ export class StudioViewport {
     for (const b of bones) b.rotation.set(0, 0, 0);
 
     if (this.poseMode === 'rest') {
+      return;
+    }
+
+    // 7-bone R6 Rig Animation
+    if (bones.length < 16) {
+      if (this.poseMode === 'idle') {
+        const s = Math.sin(t * 2.1);
+        bones[1].rotation.x = s * 0.03; // Torso
+        bones[2].rotation.y = Math.sin(t * 0.9) * 0.14; // Head
+        bones[3].rotation.z = 0.08 + s * 0.03; // LeftArm
+        bones[4].rotation.z = -0.08 - s * 0.03; // RightArm
+      } else if (this.poseMode === 'walk') {
+        const swing = Math.sin(t * 5.2);
+        bones[1].rotation.y = -swing * 0.08;
+        bones[2].rotation.y = swing * 0.06;
+        bones[3].rotation.x = swing * 0.55;
+        bones[4].rotation.x = -swing * 0.55;
+        bones[5].rotation.x = -swing * 0.55;
+        bones[6].rotation.x = swing * 0.55;
+      } else if (this.poseMode === 'wave') {
+        const wave = Math.sin(t * 6.0);
+        bones[1].rotation.z = -0.06;
+        bones[2].rotation.z = 0.05;
+        bones[4].rotation.z = -2.55 + wave * 0.35;
+        bones[4].rotation.x = -0.2;
+        bones[3].rotation.z = 0.1;
+      } else if (this.poseMode === 'action') {
+        bones[1].rotation.y = 0.25;
+        bones[2].rotation.y = -0.2;
+        bones[3].rotation.z = 0.45;
+        bones[3].rotation.x = -0.45;
+        bones[4].rotation.z = -0.85;
+        bones[4].rotation.x = -0.9;
+        bones[5].rotation.x = -0.45;
+        bones[6].rotation.x = 0.45;
+      }
       return;
     }
 

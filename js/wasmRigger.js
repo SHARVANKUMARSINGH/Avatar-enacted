@@ -4,7 +4,7 @@
 
 import * as THREE from 'three';
 
-export const BONE_DEFS = [
+export const R15_BONE_DEFS = [
   { index: 0, name: 'Root', parent: -1 },
   { index: 1, name: 'LowerTorso', parent: 0 },
   { index: 2, name: 'UpperTorso', parent: 1 },
@@ -22,6 +22,41 @@ export const BONE_DEFS = [
   { index: 14, name: 'RightLowerLeg', parent: 13 },
   { index: 15, name: 'RightFoot', parent: 14 },
 ];
+
+export const R6_BONE_DEFS = [
+  { index: 0, name: 'Root', parent: -1 },
+  { index: 1, name: 'Torso', parent: 0 },
+  { index: 2, name: 'Head', parent: 1 },
+  { index: 3, name: 'LeftArm', parent: 1 },
+  { index: 4, name: 'RightArm', parent: 1 },
+  { index: 5, name: 'LeftLeg', parent: 1 },
+  { index: 6, name: 'RightLeg', parent: 1 },
+];
+
+// Maps WASM 16-bone indices -> 7-bone R6 indices
+const R15_TO_R6_MAP = [
+  0, // 0 Root -> 0 Root
+  1, // 1 LowerTorso -> 1 Torso
+  1, // 2 UpperTorso -> 1 Torso
+  2, // 3 Head -> 2 Head
+  3, // 4 LeftUpperArm -> 3 LeftArm
+  3, // 5 LeftLowerArm -> 3 LeftArm
+  3, // 6 LeftHand -> 3 LeftArm
+  4, // 7 RightUpperArm -> 4 RightArm
+  4, // 8 RightLowerArm -> 4 RightArm
+  4, // 9 RightHand -> 4 RightArm
+  5, // 10 LeftUpperLeg -> 5 LeftLeg
+  5, // 11 LeftLowerLeg -> 5 LeftLeg
+  5, // 12 LeftFoot -> 5 LeftLeg
+  6, // 13 RightUpperLeg -> 6 RightLeg
+  6, // 14 RightLowerLeg -> 6 RightLeg
+  6, // 15 RightFoot -> 6 RightLeg
+];
+
+// Source WASM bone index to read pivot position from for each R6 bone
+const R6_PIVOT_SOURCE = [0, 2, 3, 4, 7, 10, 13];
+
+export const BONE_DEFS = R15_BONE_DEFS;
 
 export const KIND_BODY = 0;
 export const KIND_ACCESSORY = 1;
@@ -57,14 +92,13 @@ export class WasmRigger {
       },
     };
 
-    let result;
     const response = await fetch(this.wasmUrl);
     if (!response.ok) {
       throw new Error(`Failed to fetch WebAssembly module (${response.status})`);
     }
     const buffer = await response.arrayBuffer();
     this.wasmByteLength = buffer.byteLength;
-    result = await WebAssembly.instantiate(buffer, imports);
+    const result = await WebAssembly.instantiate(buffer, imports);
 
     this.instance = result.instance;
     this.exports = result.instance.exports;
@@ -159,7 +193,6 @@ export class WasmRigger {
       );
       const elapsedMs = performance.now() - t0;
 
-      // Refresh views in case WASM memory grew
       const outPos = new Float32Array(w.memory.buffer, posPtr, totalVerts * 3);
       const outNorm = new Float32Array(w.memory.buffer, normPtr, totalVerts * 3);
       const outGroupBones = new Int32Array(w.memory.buffer, gBonesPtr, groupCount);
@@ -167,9 +200,30 @@ export class WasmRigger {
       const outSkinIdx = new Uint16Array(w.memory.buffer, skinIdxPtr, totalVerts * 4);
       const outSkinWt = new Float32Array(w.memory.buffer, skinWtPtr, totalVerts * 4);
 
+      const forceR6 = options.rigType === 'R6';
+      const isR6 = (rigMode === 6 || forceR6) && rigMode !== 1;
+      const effectiveRigMode = isR6 ? 6 : rigMode;
+      const boneDefs = isR6 ? R6_BONE_DEFS : R15_BONE_DEFS;
+
+      const boneWorldPositions = [];
+      if (isR6) {
+        for (let i = 0; i < R6_PIVOT_SOURCE.length; i++) {
+          const srcB = R6_PIVOT_SOURCE[i];
+          boneWorldPositions.push(
+            new THREE.Vector3(outBonePos[srcB * 3], outBonePos[srcB * 3 + 1], outBonePos[srcB * 3 + 2])
+          );
+        }
+      } else {
+        for (let b = 0; b < 16; b++) {
+          boneWorldPositions.push(
+            new THREE.Vector3(outBonePos[b * 3], outBonePos[b * 3 + 1], outBonePos[b * 3 + 2])
+          );
+        }
+      }
+
       const groupResults = [];
       for (let g = 0; g < groupCount; g++) {
-        const start = groupEntries[g]._startOffset ?? gsView[g];
+        const start = gsView[g];
         const count = groupEntries[g].geometry.getAttribute('position').count;
         const posSlice = new Float32Array(outPos.subarray(start * 3, (start + count) * 3));
         const normSlice = allHaveNormals
@@ -178,12 +232,19 @@ export class WasmRigger {
         const skinIdxSlice = new Uint16Array(outSkinIdx.subarray(start * 4, (start + count) * 4));
         const skinWtSlice = new Float32Array(outSkinWt.subarray(start * 4, (start + count) * 4));
 
-        const boneIndex = outGroupBones[g];
+        let boneIndex = outGroupBones[g];
+        if (isR6) {
+          boneIndex = R15_TO_R6_MAP[boneIndex] ?? 0;
+          for (let k = 0; k < skinIdxSlice.length; k++) {
+            skinIdxSlice[k] = R15_TO_R6_MAP[skinIdxSlice[k]] ?? 0;
+          }
+        }
+
         groupResults.push({
           name: groupEntries[g].name,
           kind: groupEntries[g].groupKind,
           boneIndex,
-          boneName: BONE_DEFS[boneIndex]?.name || 'Root',
+          boneName: boneDefs[boneIndex]?.name || 'Root',
           positions: posSlice,
           normals: normSlice,
           skinIndices: skinIdxSlice,
@@ -191,15 +252,9 @@ export class WasmRigger {
         });
       }
 
-      const boneWorldPositions = [];
-      for (let b = 0; b < 16; b++) {
-        boneWorldPositions.push(
-          new THREE.Vector3(outBonePos[b * 3], outBonePos[b * 3 + 1], outBonePos[b * 3 + 2])
-        );
-      }
-
       return {
-        rigMode,
+        rigMode: effectiveRigMode,
+        boneDefs,
         totalVerts,
         elapsedMs,
         groupResults,
@@ -258,8 +313,6 @@ export class WasmRigger {
           srcH = Math.min(slot.image.height, 1024);
           scratchCanvas.width = srcW;
           scratchCanvas.height = srcH;
-          scratchCtx.clearRect(0, 0, srcW, srcH);
-          // Fill white base underneath in case PNG has stray transparent pixels, then multiply by Kd
           scratchCtx.globalCompositeOperation = 'source-over';
           scratchCtx.fillStyle = '#ffffff';
           scratchCtx.fillRect(0, 0, srcW, srcH);
@@ -345,16 +398,16 @@ export class WasmRigger {
   }
 }
 
-export function createHierarchicalSkeleton(boneWorldPositions, rigMode = 15) {
-  const bones = BONE_DEFS.map((def) => {
+export function createHierarchicalSkeleton(boneWorldPositions, rigMode = 15, boneDefsOverride = null) {
+  const boneDefs = boneDefsOverride || (rigMode === 6 ? R6_BONE_DEFS : R15_BONE_DEFS);
+  const bones = boneDefs.map((def) => {
     const bone = new THREE.Bone();
     bone.name = def.name;
     return bone;
   });
 
-  // Wire hierarchy & compute parent-relative local positions from world joint pivots
-  for (let i = 0; i < BONE_DEFS.length; i++) {
-    const def = BONE_DEFS[i];
+  for (let i = 0; i < boneDefs.length; i++) {
+    const def = boneDefs[i];
     const worldPos = boneWorldPositions[i] || new THREE.Vector3();
     if (def.parent >= 0) {
       const parentWorld = boneWorldPositions[def.parent] || new THREE.Vector3();
@@ -367,5 +420,5 @@ export function createHierarchicalSkeleton(boneWorldPositions, rigMode = 15) {
 
   bones[0].updateMatrixWorld(true);
   const skeleton = new THREE.Skeleton(bones);
-  return { bones, skeleton, rigMode };
+  return { bones, skeleton, rigMode, boneDefs };
 }

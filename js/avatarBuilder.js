@@ -311,14 +311,20 @@ async function paintTemplateSheet(bgLeftHex, bgRightHex, layers) {
 }
 
 /**
- * Generates an accurate R15/R6 Roblox OBJ + MTL + composited Shirt/Pants/Face/Accessory bundle
+ * Generates an accurate R15/R6 Roblox OBJ + MTL + composited Shirt/Pants/Face/Head/Accessory bundle
  * from Roblox's live avatar metadata (bodyColor3s, scales, playerAvatarType, worn textures & accessories).
  */
-export async function buildProceduralAvatarBundle(username, avatarProfile, detail = null, liveAssets = {}) {
+export async function buildProceduralAvatarBundle(username, avatarProfile, detail = null, liveAssets = {}, options = {}) {
   const scales = avatarProfile?.scales || {};
   const bodyColors = avatarProfile?.bodyColors || {};
   const color3s = avatarProfile?.bodyColor3s || {};
-  const isR6 = avatarProfile?.playerAvatarType === 'R6';
+  const requestedRig = options.rigType || 'auto';
+  const isR6 =
+    requestedRig === 'R6'
+      ? true
+      : requestedRig === 'R15'
+        ? false
+        : avatarProfile?.playerAvatarType === 'R6';
 
   const hScale = Number(scales.height) || 1.0;
   const wScale = Number(scales.width) || 1.0;
@@ -332,7 +338,7 @@ export async function buildProceduralAvatarBundle(username, avatarProfile, detai
   const lLegRgb = hex3ToRgb(color3s.leftLegColor3, brickColorToRgb(bodyColors.leftLegColorId, [164, 189, 71]));
   const rLegRgb = hex3ToRgb(color3s.rightLegColor3, brickColorToRgb(bodyColors.rightLegColorId, [164, 189, 71]));
 
-  const { shirtTex, pantsTex, tshirtTex, faceTex, accessories = [] } = liveAssets || {};
+  const { shirtTex, pantsTex, tshirtTex, faceTex, headMesh, accessories = [] } = liveAssets || {};
 
   // 1. Paint Head Face Texture (real worn Face decal over headColor3, or classic smile)
   const faceCanvas = document.createElement('canvas');
@@ -422,15 +428,6 @@ export async function buildProceduralAvatarBundle(username, avatarProfile, detai
     top: rectToUvQuad(308, 289, 64, 64, 0, 1),
     bottom: rectToUvQuad(308, 485, 64, 64, 0, 1),
   });
-  const headUvs = {
-    front: [[0, 0], [1, 0], [1, 1], [0, 1]],
-    back: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
-    left: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
-    right: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
-    top: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
-    bottom: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
-  };
-
   // Build R15 (or R6) segments standing around Y=100 facing -Z (native Roblox layout)
   const baseY = 100.0;
   const legH = 2.0 * hScale;
@@ -439,48 +436,145 @@ export async function buildProceduralAvatarBundle(username, avatarProfile, detai
   const torsoW = 2.0 * wScale;
   const depth = 1.0 * dScale;
   const headSize = 1.2 * headScale;
-  const headCenterY = baseY + legH + torsoH + headSize * 0.5;
-  const upperTorsoCenterY = baseY + legH + torsoH * 0.675;
+  const torsoTopY = baseY + legH + torsoH;
+  const headCenterY = torsoTopY + headSize * 0.5;
+  const upperTorsoCenterY = isR6 ? (baseY + legH + torsoH * 0.5) : (baseY + legH + torsoH * 0.675);
+  const lowerTorsoCenterY = isR6 ? (baseY + legH + torsoH * 0.2) : (baseY + legH + torsoH * 0.175);
 
-  const parts = [];
+  const boxParts = [];
   if (isR6) {
-    parts.push(makeBoxPart('Player1', 'HeadMtl', 0, headCenterY, 0, headSize, headSize, headSize, headUvs));
-    parts.push(makeBoxPart('Player2', 'TorsoMtl', 0, baseY + legH + torsoH * 0.5, 0, torsoW, torsoH, depth, torsoUvs(0, 1)));
-    parts.push(makeBoxPart('Player3', 'ArmsMtl', -(torsoW * 0.5 + armW * 0.5), baseY + legH + torsoH * 0.5, 0, armW, torsoH, depth, leftLimbUvs(0, 1)));
-    parts.push(makeBoxPart('Player4', 'ArmsMtl', torsoW * 0.5 + armW * 0.5, baseY + legH + torsoH * 0.5, 0, armW, torsoH, depth, rightLimbUvs(0, 1)));
-    parts.push(makeBoxPart('Player5', 'LegsMtl', -torsoW * 0.25, baseY + legH * 0.5, 0, torsoW * 0.48, legH, depth, leftLimbUvs(0, 1)));
-    parts.push(makeBoxPart('Player6', 'LegsMtl', torsoW * 0.25, baseY + legH * 0.5, 0, torsoW * 0.48, legH, depth, rightLimbUvs(0, 1)));
+    boxParts.push(makeBoxPart('Player2', 'TorsoMtl', 0, baseY + legH + torsoH * 0.5, 0, torsoW, torsoH, depth, torsoUvs(0, 1)));
+    boxParts.push(makeBoxPart('Player3', 'ArmsMtl', -(torsoW * 0.5 + armW * 0.5), baseY + legH + torsoH * 0.5, 0, armW, torsoH, depth, leftLimbUvs(0, 1)));
+    boxParts.push(makeBoxPart('Player4', 'ArmsMtl', torsoW * 0.5 + armW * 0.5, baseY + legH + torsoH * 0.5, 0, armW, torsoH, depth, rightLimbUvs(0, 1)));
+    boxParts.push(makeBoxPart('Player5', 'LegsMtl', -torsoW * 0.25, baseY + legH * 0.5, 0, torsoW * 0.48, legH, depth, leftLimbUvs(0, 1)));
+    boxParts.push(makeBoxPart('Player6', 'LegsMtl', torsoW * 0.25, baseY + legH * 0.5, 0, torsoW * 0.48, legH, depth, rightLimbUvs(0, 1)));
   } else {
     const legSegH = legH / 3;
     const armSegH = torsoH / 3;
-    // LowerTorso + UpperTorso + Head
-    parts.push(makeBoxPart('Player1', 'TorsoMtl', 0, baseY + legH + torsoH * 0.175, 0, torsoW, torsoH * 0.35, depth, torsoUvs(0, 0.35)));
-    parts.push(makeBoxPart('Player2', 'TorsoMtl', 0, upperTorsoCenterY, 0, torsoW, torsoH * 0.65, depth, torsoUvs(0.35, 1)));
-    parts.push(makeBoxPart('Player3', 'HeadMtl', 0, headCenterY, 0, headSize, headSize, headSize, headUvs));
+    // LowerTorso + UpperTorso
+    boxParts.push(makeBoxPart('Player1', 'TorsoMtl', 0, lowerTorsoCenterY, 0, torsoW, torsoH * 0.35, depth, torsoUvs(0, 0.35)));
+    boxParts.push(makeBoxPart('Player2', 'TorsoMtl', 0, upperTorsoCenterY, 0, torsoW, torsoH * 0.65, depth, torsoUvs(0.35, 1)));
     // Left arm (-X in -Z-facing Roblox coords -> rotates to +X Left in +Z glTF coords)
     const lx = -(torsoW * 0.5 + armW * 0.5);
-    parts.push(makeBoxPart('Player4', 'ArmsMtl', lx, baseY + legH + armSegH * 2.5, 0, armW, armSegH * 0.97, depth, leftLimbUvs(0.67, 1)));
-    parts.push(makeBoxPart('Player5', 'ArmsMtl', lx, baseY + legH + armSegH * 1.5, 0, armW, armSegH * 0.97, depth, leftLimbUvs(0.33, 0.67)));
-    parts.push(makeBoxPart('Player6', 'ArmsMtl', lx, baseY + legH + armSegH * 0.5, 0, armW, armSegH * 0.97, depth, leftLimbUvs(0, 0.33)));
+    boxParts.push(makeBoxPart('Player4', 'ArmsMtl', lx, baseY + legH + armSegH * 2.5, 0, armW, armSegH * 0.97, depth, leftLimbUvs(0.67, 1)));
+    boxParts.push(makeBoxPart('Player5', 'ArmsMtl', lx, baseY + legH + armSegH * 1.5, 0, armW, armSegH * 0.97, depth, leftLimbUvs(0.33, 0.67)));
+    boxParts.push(makeBoxPart('Player6', 'ArmsMtl', lx, baseY + legH + armSegH * 0.5, 0, armW, armSegH * 0.97, depth, leftLimbUvs(0, 0.33)));
     // Right arm (+X in -Z-facing Roblox coords -> rotates to -X Right in +Z glTF coords)
     const rx = torsoW * 0.5 + armW * 0.5;
-    parts.push(makeBoxPart('Player7', 'ArmsMtl', rx, baseY + legH + armSegH * 2.5, 0, armW, armSegH * 0.97, depth, rightLimbUvs(0.67, 1)));
-    parts.push(makeBoxPart('Player8', 'ArmsMtl', rx, baseY + legH + armSegH * 1.5, 0, armW, armSegH * 0.97, depth, rightLimbUvs(0.33, 0.67)));
-    parts.push(makeBoxPart('Player9', 'ArmsMtl', rx, baseY + legH + armSegH * 0.5, 0, armW, armSegH * 0.97, depth, rightLimbUvs(0, 0.33)));
+    boxParts.push(makeBoxPart('Player7', 'ArmsMtl', rx, baseY + legH + armSegH * 2.5, 0, armW, armSegH * 0.97, depth, rightLimbUvs(0.67, 1)));
+    boxParts.push(makeBoxPart('Player8', 'ArmsMtl', rx, baseY + legH + armSegH * 1.5, 0, armW, armSegH * 0.97, depth, rightLimbUvs(0.33, 0.67)));
+    boxParts.push(makeBoxPart('Player9', 'ArmsMtl', rx, baseY + legH + armSegH * 0.5, 0, armW, armSegH * 0.97, depth, rightLimbUvs(0, 0.33)));
     // Left leg (-X)
-    parts.push(makeBoxPart('Player10', 'LegsMtl', -torsoW * 0.25, baseY + legSegH * 2.5, 0, torsoW * 0.48, legSegH * 0.97, depth, leftLimbUvs(0.67, 1)));
-    parts.push(makeBoxPart('Player11', 'LegsMtl', -torsoW * 0.25, baseY + legSegH * 1.5, 0, torsoW * 0.48, legSegH * 0.97, depth, leftLimbUvs(0.33, 0.67)));
-    parts.push(makeBoxPart('Player12', 'LegsMtl', -torsoW * 0.25, baseY + legSegH * 0.5, 0, torsoW * 0.48, legSegH * 0.97, depth, leftLimbUvs(0, 0.33)));
+    boxParts.push(makeBoxPart('Player10', 'LegsMtl', -torsoW * 0.25, baseY + legSegH * 2.5, 0, torsoW * 0.48, legSegH * 0.97, depth, leftLimbUvs(0.67, 1)));
+    boxParts.push(makeBoxPart('Player11', 'LegsMtl', -torsoW * 0.25, baseY + legSegH * 1.5, 0, torsoW * 0.48, legSegH * 0.97, depth, leftLimbUvs(0.33, 0.67)));
+    boxParts.push(makeBoxPart('Player12', 'LegsMtl', -torsoW * 0.25, baseY + legSegH * 0.5, 0, torsoW * 0.48, legSegH * 0.97, depth, leftLimbUvs(0, 0.33)));
     // Right leg (+X)
-    parts.push(makeBoxPart('Player13', 'LegsMtl', torsoW * 0.25, baseY + legSegH * 2.5, 0, torsoW * 0.48, legSegH * 0.97, depth, rightLimbUvs(0.67, 1)));
-    parts.push(makeBoxPart('Player14', 'LegsMtl', torsoW * 0.25, baseY + legSegH * 1.5, 0, torsoW * 0.48, legSegH * 0.97, depth, rightLimbUvs(0.33, 0.67)));
-    parts.push(makeBoxPart('Player15', 'LegsMtl', torsoW * 0.25, baseY + legSegH * 0.5, 0, torsoW * 0.48, legSegH * 0.97, depth, rightLimbUvs(0, 0.33)));
+    boxParts.push(makeBoxPart('Player13', 'LegsMtl', torsoW * 0.25, baseY + legSegH * 2.5, 0, torsoW * 0.48, legSegH * 0.97, depth, rightLimbUvs(0.67, 1)));
+    boxParts.push(makeBoxPart('Player14', 'LegsMtl', torsoW * 0.25, baseY + legSegH * 1.5, 0, torsoW * 0.48, legSegH * 0.97, depth, rightLimbUvs(0.33, 0.67)));
+    boxParts.push(makeBoxPart('Player15', 'LegsMtl', torsoW * 0.25, baseY + legSegH * 0.5, 0, torsoW * 0.48, legSegH * 0.97, depth, rightLimbUvs(0, 0.33)));
   }
 
   let vOffset = 1;
   let vtOffset = 1;
   const objLines = [];
-  for (const part of parts) {
+
+  // Emit Head — either downloaded classic Head .mesh or smooth beveled Roblox Head
+  objLines.push(isR6 ? 'g Player1' : 'g Player3');
+  if (headMesh?.meshData?.positions?.length >= 9) {
+    const [hsx, hsy, hsz] = headMesh.scale || [1, 1, 1];
+    const { positions, uvs } = headMesh.meshData;
+    const count = Math.floor(positions.length / 3);
+    for (let i = 0; i < count; i++) {
+      const vx = positions[i * 3 + 0] * hsx * headScale;
+      const vy = positions[i * 3 + 1] * hsy * headScale + headCenterY;
+      const vz = positions[i * 3 + 2] * hsz * headScale;
+      objLines.push(`v ${vx.toFixed(4)} ${vy.toFixed(4)} ${vz.toFixed(4)}`);
+      objLines.push(`vt ${(uvs[i * 2] ?? 0.5).toFixed(4)} ${(uvs[i * 2 + 1] ?? 0.5).toFixed(4)}`);
+    }
+    objLines.push('usemtl HeadMtl');
+    for (let i = 0; i + 2 < count; i += 3) {
+      objLines.push(`f ${vOffset + i}/${vtOffset + i} ${vOffset + i + 1}/${vtOffset + i + 1} ${vOffset + i + 2}/${vtOffset + i + 2}`);
+    }
+    vOffset += count;
+    vtOffset += count;
+  } else {
+    const R = 0.58 * headScale;
+    const rings = [
+      { y: -0.50 * headSize, r: 0.70 * R },
+      { y: -0.43 * headSize, r: 0.94 * R },
+      { y: -0.26 * headSize, r: 1.00 * R },
+      { y: 0.26 * headSize, r: 1.00 * R },
+      { y: 0.43 * headSize, r: 0.94 * R },
+      { y: 0.50 * headSize, r: 0.70 * R },
+    ];
+    const SEG = 24;
+    const ringVerts = [];
+    for (let ri = 0; ri < rings.length; ri++) {
+      const row = [];
+      for (let s = 0; s <= SEG; s++) {
+        const theta = (s / SEG) * Math.PI * 2;
+        const x = rings[ri].r * Math.sin(theta);
+        const z = -rings[ri].r * Math.cos(theta);
+        const y = headCenterY + rings[ri].y;
+        objLines.push(`v ${x.toFixed(4)} ${y.toFixed(4)} ${z.toFixed(4)}`);
+        row.push({ idx: vOffset++, x, y, z });
+      }
+      ringVerts.push(row);
+    }
+    objLines.push(`v 0.0000 ${(headCenterY - 0.50 * headSize).toFixed(4)} 0.0000`);
+    const botPole = vOffset++;
+    objLines.push(`v 0.0000 ${(headCenterY + 0.50 * headSize).toFixed(4)} 0.0000`);
+    const topPole = vOffset++;
+
+    const headTris = [];
+    const emitHeadTri = (va, vb, vc, isSideFront) => {
+      const frontQuad =
+        isSideFront &&
+        va.z < -0.22 * R &&
+        vb.z < -0.22 * R &&
+        vc.z < -0.22 * R &&
+        Math.abs(va.x) < 0.85 * R &&
+        Math.abs(vb.x) < 0.85 * R &&
+        Math.abs(vc.x) < 0.85 * R;
+
+      const uvs = [va, vb, vc].map((p) => {
+        if (!frontQuad) return [0.02, 0.02];
+        const u = Math.max(0.02, Math.min(0.98, 0.5 - p.x / (1.58 * R)));
+        const v = Math.max(0.02, Math.min(0.98, 0.5 + (p.y - headCenterY) / (0.94 * headSize)));
+        return [u, v];
+      });
+      headTris.push({ idx: [va.idx, vb.idx, vc.idx], uvs });
+    };
+
+    for (let ri = 0; ri < rings.length - 1; ri++) {
+      for (let s = 0; s < SEG; s++) {
+        const a = ringVerts[ri][s];
+        const b = ringVerts[ri][s + 1];
+        const c = ringVerts[ri + 1][s + 1];
+        const d = ringVerts[ri + 1][s];
+        const isFacialBand = ri >= 1 && ri <= 3;
+        emitHeadTri(a, d, c, isFacialBand);
+        emitHeadTri(a, c, b, isFacialBand);
+      }
+    }
+    for (let s = 0; s < SEG; s++) {
+      emitHeadTri({ idx: botPole, z: 0, x: 0, y: 0 }, ringVerts[0][s], ringVerts[0][s + 1], false);
+      emitHeadTri({ idx: topPole, z: 0, x: 0, y: 0 }, ringVerts[rings.length - 1][s + 1], ringVerts[rings.length - 1][s], false);
+    }
+
+    for (const tri of headTris) {
+      for (const [u, v] of tri.uvs) {
+        objLines.push(`vt ${u.toFixed(4)} ${v.toFixed(4)}`);
+      }
+    }
+    objLines.push('usemtl HeadMtl');
+    for (const tri of headTris) {
+      objLines.push(`f ${tri.idx[0]}/${vtOffset} ${tri.idx[1]}/${vtOffset + 1} ${tri.idx[2]}/${vtOffset + 2}`);
+      vtOffset += 3;
+    }
+  }
+
+  for (const part of boxParts) {
     objLines.push(`g ${part.name}`);
     for (const [x, y, z] of part.corners) {
       objLines.push(`v ${x.toFixed(4)} ${y.toFixed(4)} ${z.toFixed(4)}`);
@@ -532,15 +626,50 @@ export async function buildProceduralAvatarBundle(username, avatarProfile, detai
     `map_Kd ${safePrefix}_Legs.png`,
   ];
 
+  // Exact Roblox attachment world anchors (native -Z-facing space)
+  const attachmentAnchors = {
+    HatAttachment: [0, headCenterY + headSize * 0.5, 0],
+    HairAttachment: [0, headCenterY + headSize * 0.5, 0],
+    FaceFrontAttachment: [0, headCenterY, -headSize * 0.48],
+    FaceCenterAttachment: [0, headCenterY, 0],
+    NeckAttachment: [0, torsoTopY, 0],
+    BodyFrontAttachment: [0, upperTorsoCenterY, -depth * 0.5],
+    BodyBackAttachment: [0, upperTorsoCenterY, depth * 0.5],
+    LeftCollarAttachment: [-(torsoW * 0.42), torsoTopY, 0],
+    RightCollarAttachment: [torsoW * 0.42, torsoTopY, 0],
+    LeftShoulderAttachment: [-(torsoW * 0.5 + armW * 0.5), torsoTopY - 0.15, 0],
+    RightShoulderAttachment: [torsoW * 0.5 + armW * 0.5, torsoTopY - 0.15, 0],
+    WaistCenterAttachment: [0, lowerTorsoCenterY, 0],
+    WaistFrontAttachment: [0, lowerTorsoCenterY, -depth * 0.5],
+    WaistBackAttachment: [0, lowerTorsoCenterY, depth * 0.5],
+  };
+
+  const resolveAccessoryAnchor = (acc) => {
+    if (acc.attachName && attachmentAnchors[acc.attachName]) {
+      return { key: acc.attachName, pos: attachmentAnchors[acc.attachName] };
+    }
+    const tn = acc.assetTypeName || '';
+    if (/Back/i.test(tn)) return { key: 'BodyBackAttachment', pos: attachmentAnchors.BodyBackAttachment };
+    if (/Front/i.test(tn)) return { key: 'BodyFrontAttachment', pos: attachmentAnchors.BodyFrontAttachment };
+    if (/Neck/i.test(tn)) return { key: 'NeckAttachment', pos: attachmentAnchors.NeckAttachment };
+    if (/Waist/i.test(tn)) return { key: 'WaistCenterAttachment', pos: attachmentAnchors.WaistCenterAttachment };
+    if (/Shoulder/i.test(tn)) return { key: 'RightShoulderAttachment', pos: attachmentAnchors.RightShoulderAttachment };
+    if (/Face/i.test(tn)) return { key: 'FaceFrontAttachment', pos: attachmentAnchors.FaceFrontAttachment };
+    return { key: 'HatAttachment', pos: attachmentAnchors.HatAttachment };
+  };
+
   // Append any fetched classic 3D Accessories (Handle1..HandleN)
   accessories.forEach((acc, idx) => {
     const handleName = `Handle${idx + 1}`;
     const matName = `${handleName}Mtl`;
     const texName = `${safePrefix}_Acc${idx + 1}.png`;
-    const anchorY = acc.anchor === 'Torso' ? upperTorsoCenterY : headCenterY + headSize * 0.45;
-    const ax = -(acc.attachPoint?.x || 0);
-    const ay = anchorY - (acc.attachPoint?.y || 0);
-    const az = -(acc.attachPoint?.z || 0);
+    const resolved = resolveAccessoryAnchor(acc);
+    const isHeadAcc = /Hat|Hair|Face/i.test(resolved.key);
+    const scaleMult = isHeadAcc ? headScale : 1.0;
+
+    const ax = resolved.pos[0] - (acc.attachPoint?.x || 0) * scaleMult;
+    const ay = resolved.pos[1] - (acc.attachPoint?.y || 0) * scaleMult;
+    const az = resolved.pos[2] - (acc.attachPoint?.z || 0) * scaleMult;
     const [sx, sy, sz] = acc.meshScale || [1, 1, 1];
     const { positions, uvs } = acc.meshData;
     const vertCount = Math.floor(positions.length / 3);
@@ -548,9 +677,9 @@ export async function buildProceduralAvatarBundle(username, avatarProfile, detai
 
     objLines.push(`g ${handleName}`);
     for (let i = 0; i < vertCount; i++) {
-      const vx = positions[i * 3 + 0] * sx + ax;
-      const vy = positions[i * 3 + 1] * sy + ay;
-      const vz = positions[i * 3 + 2] * sz + az;
+      const vx = positions[i * 3 + 0] * sx * scaleMult + ax;
+      const vy = positions[i * 3 + 1] * sy * scaleMult + ay;
+      const vz = positions[i * 3 + 2] * sz * scaleMult + az;
       objLines.push(`v ${vx.toFixed(4)} ${vy.toFixed(4)} ${vz.toFixed(4)}`);
       const u = uvs[i * 2 + 0] ?? 0.5;
       const v = uvs[i * 2 + 1] ?? 0.5;
@@ -579,11 +708,13 @@ export async function buildProceduralAvatarBundle(username, avatarProfile, detai
   return {
     name: detail?.name || username || 'RobloxAvatar',
     source: 'live-roblox-profile',
+    rigType: isR6 ? 'R6' : 'R15',
     objText: objLines.join('\n'),
     mtlText: mtlLines.join('\n'),
     textures,
     detail,
     avatar: avatarProfile,
+    liveParams: { username, avatarProfile, detail, liveAssets },
   };
 }
 
@@ -690,6 +821,7 @@ export async function compileRiggedScene(bundle, wasmRigger, options = {}) {
     targetHeight: options.targetHeight ?? 2.2,
     rotateY180: options.rotateY180 ?? true,
     smoothBlend: options.smoothBlend ?? 0.25,
+    rigType: options.rigType || 'auto',
   });
 
   // Step 2: Collect unique material slots and run WebAssembly Texture Atlas Compositor
@@ -776,7 +908,7 @@ export async function compileRiggedScene(bundle, wasmRigger, options = {}) {
     rootGroup.add(mesh);
     primaryMesh = mesh;
   } else if (exportMode === 'rigid-hierarchy') {
-    const skel = createHierarchicalSkeleton(rigResult.boneWorldPositions, rigResult.rigMode);
+    const skel = createHierarchicalSkeleton(rigResult.boneWorldPositions, rigResult.rigMode, rigResult.boneDefs);
     bones = skel.bones;
     skeleton = skel.skeleton;
 
@@ -810,7 +942,7 @@ export async function compileRiggedScene(bundle, wasmRigger, options = {}) {
     primaryMesh = rootGroup;
   } else {
     // Default: 'skinned-atlas' (Single Unified SkinnedMesh + Combined Atlas Texture -> Best for Prisma3D!)
-    const skel = createHierarchicalSkeleton(rigResult.boneWorldPositions, rigResult.rigMode);
+    const skel = createHierarchicalSkeleton(rigResult.boneWorldPositions, rigResult.rigMode, rigResult.boneDefs);
     bones = skel.bones;
     skeleton = skel.skeleton;
 
@@ -846,7 +978,7 @@ export async function compileRiggedScene(bundle, wasmRigger, options = {}) {
     primaryMesh,
     skeleton,
     bones,
-    boneDefs: BONE_DEFS,
+    boneDefs: rigResult.boneDefs || BONE_DEFS,
     rigResult,
     atlasResult,
     exportMode,

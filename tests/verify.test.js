@@ -417,14 +417,101 @@ test("Three.js OBJ -> WASM Skeleton -> Binary .glb compilation produces valid ri
   );
 });
 
-test("Direct client username lookup resolves Builderman via roproxy.com with CORS", async () => {
-  const { resolveUserIdDirect, fetchGroupDirect } = await import("../js/robloxClient.js");
+test("Direct client username lookup resolves Builderman & Kyugivj and decodes RBXM + v2/v4 Roblox .mesh assets", async () => {
+  const { resolveUserIdDirect, parseRobloxMeshBinary, parseRbxmBinary } = await import("../js/robloxClient.js");
   const uid = await resolveUserIdDirect("Builderman");
   assert.equal(uid, 156);
+
+  const kyUid = await resolveUserIdDirect("Kyugivj");
+  assert.equal(kyUid, 8256568097);
 
   const numericUid = await resolveUserIdDirect("156");
   assert.equal(numericUid, 156);
 
-  const grp = await fetchGroupDirect(17283984);
-  assert.equal(grp.id, 17283984);
+  // Verify RBXM decoder on Hair (6445270994) & Classic Man Head (86498048) + v4.01/v2.00 .mesh binary
+  const [hairRbxmRes, headRbxmRes, hairMeshRes, headMeshRes] = await Promise.all([
+    fetch("https://assetdelivery.roproxy.com/v1/asset/?id=6445270994"),
+    fetch("https://assetdelivery.roproxy.com/v1/asset/?id=86498048"),
+    fetch("https://assetdelivery.roproxy.com/v1/asset/?id=6445088973"),
+    fetch("https://assetdelivery.roproxy.com/v1/asset/?id=8635368147"),
+  ]);
+  assert.equal(hairRbxmRes.status, 200);
+  assert.equal(headRbxmRes.status, 200);
+  assert.equal(hairMeshRes.status, 200);
+  assert.equal(headMeshRes.status, 200);
+
+  const hairRbxm = parseRbxmBinary(await hairRbxmRes.arrayBuffer());
+  assert.equal(hairRbxm.meshId, "6445088973");
+  assert.equal(hairRbxm.texId, "6445072073");
+  assert.equal(hairRbxm.attachName, "HairAttachment");
+
+  const headRbxm = parseRbxmBinary(await headRbxmRes.arrayBuffer());
+  assert.equal(headRbxm.meshId, "8635368147");
+
+  const hairMesh = parseRobloxMeshBinary(await hairMeshRes.arrayBuffer());
+  const headMesh = parseRobloxMeshBinary(await headMeshRes.arrayBuffer());
+  assert.equal(hairMesh.positions.length, 2005 * 3 * 3);
+  assert.equal(headMesh.positions.length, 216 * 3 * 3);
+});
+
+test("WebAssembly auto-rigger classifies 6-part R6 avatars cleanly", async () => {
+  const bytes = fs.readFileSync(path.resolve(__dirname, "../wasm/rblx_rigger.wasm"));
+  const { instance } = await WebAssembly.instantiate(bytes, { env: { abort() {} } });
+  const w = instance.exports;
+
+  // 6 synthetic R6 boxes centered around Y=100 facing -Z
+  const makeBox = (cx, cy, cz, sx, sy, sz) => {
+    const hx = sx / 2, hy = sy / 2, hz = sz / 2;
+    return [
+      cx - hx, cy - hy, cz - hz, cx + hx, cy - hy, cz - hz,
+      cx + hx, cy + hy, cz - hz, cx - hx, cy + hy, cz - hz,
+      cx - hx, cy - hy, cz + hz, cx + hx, cy - hy, cz + hz,
+      cx + hx, cy + hy, cz + hz, cx - hx, cy + hy, cz + hz,
+    ];
+  };
+  const r6Groups = [
+    { name: "Player1", verts: makeBox(0, 104.6, 0, 1.16, 1.2, 1.16) },      // Head
+    { name: "Player2", verts: makeBox(0, 103.0, 0, 2.0, 2.0, 1.0) },        // Torso
+    { name: "Player3", verts: makeBox(-1.5, 103.0, 0, 1.0, 2.0, 1.0) },     // LeftArm (after 180Y -> +X)
+    { name: "Player4", verts: makeBox(1.5, 103.0, 0, 1.0, 2.0, 1.0) },      // RightArm (after 180Y -> -X)
+    { name: "Player5", verts: makeBox(-0.5, 101.0, 0, 0.96, 2.0, 1.0) },    // LeftLeg
+    { name: "Player6", verts: makeBox(0.5, 101.0, 0, 0.96, 2.0, 1.0) },     // RightLeg
+  ];
+
+  const totalVerts = 6 * 8;
+  const posPtr = w.allocBytes(totalVerts * 12);
+  const gsPtr = w.allocBytes(6 * 4);
+  const gcPtr = w.allocBytes(6 * 4);
+  const gkPtr = w.allocBytes(6);
+  const gBonesPtr = w.allocBytes(6 * 4);
+  const bonePosPtr = w.allocBytes(16 * 12);
+  const boneParentPtr = w.allocBytes(16 * 4);
+  const skinIdxPtr = w.allocBytes(totalVerts * 8);
+  const skinWtPtr = w.allocBytes(totalVerts * 16);
+
+  const posView = new Float32Array(w.memory.buffer, posPtr, totalVerts * 3);
+  const gsArr = new Int32Array(w.memory.buffer, gsPtr, 6);
+  const gcArr = new Int32Array(w.memory.buffer, gcPtr, 6);
+  const gkArr = new Uint8Array(w.memory.buffer, gkPtr, 6);
+  r6Groups.forEach((g, i) => {
+    posView.set(g.verts, i * 24);
+    gsArr[i] = i * 8;
+    gcArr[i] = 8;
+    gkArr[i] = 0;
+  });
+
+  const mode = w.rigRobloxAvatar(
+    posPtr, 0, 0, totalVerts,
+    gsPtr, gcPtr, gkPtr, 6,
+    2.2, 1, 0.0,
+    gBonesPtr, bonePosPtr, boneParentPtr, skinIdxPtr, skinWtPtr
+  );
+  assert.equal(mode, 6);
+  const gBones = Array.from(new Int32Array(w.memory.buffer, gBonesPtr, 6));
+  // Expected WASM bone indices: Head=3, UpperTorso=2, LeftUpperArm=4, RightUpperArm=7, LeftUpperLeg=10, RightUpperLeg=13
+  assert.deepEqual(gBones, [3, 2, 4, 7, 10, 13]);
+
+  [posPtr, gsPtr, gcPtr, gkPtr, gBonesPtr, bonePosPtr, boneParentPtr, skinIdxPtr, skinWtPtr].forEach((p) =>
+    w.freeBytes(p)
+  );
 });

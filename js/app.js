@@ -201,8 +201,11 @@ class AvatarStudioApp {
     rangeBlend.addEventListener('input', () => {
       document.getElementById('val-blend').textContent = `${rangeBlend.value}%`;
     });
+    document.getElementById('select-rig-type').addEventListener('change', () => {
+      this.recompileCurrent();
+    });
     document.getElementById('btn-recompile').addEventListener('click', () => {
-      if (this.currentBundle) this.compileAndRender(this.currentBundle);
+      this.recompileCurrent();
     });
 
     // Viewport pose presets & toggles
@@ -470,6 +473,7 @@ class AvatarStudioApp {
     try {
       this._toast(`Fetching live Roblox avatar for "${username}"...`);
       const live = await fetchLiveUserBundleDirect(username);
+      const rigType = document.getElementById('select-rig-type').value;
       const bundle = await buildProceduralAvatarBundle(
         live.detail?.name || username,
         live.avatar,
@@ -479,14 +483,17 @@ class AvatarStudioApp {
           pantsTex: live.pantsTex,
           tshirtTex: live.tshirtTex,
           faceTex: live.faceTex,
+          headMesh: live.headMesh,
           accessories: live.accessories,
-        }
+        },
+        { rigType }
       );
 
       const extras = [
         live.shirtTex ? 'Shirt' : null,
         live.pantsTex ? 'Pants' : null,
         live.faceTex ? 'Face' : null,
+        live.headMesh ? 'Head Mesh' : null,
         live.accessories.length > 0 ? `${live.accessories.length} Acc` : null,
       ]
         .filter(Boolean)
@@ -494,7 +501,7 @@ class AvatarStudioApp {
 
       this._renderProfileCard('user-profile-slot', {
         title: `${live.detail?.displayName || username} (@${live.detail?.name || username})`,
-        subtitle: `Live ${live.avatar?.playerAvatarType || 'R15'} • ID ${live.uid}${extras ? ` • ${extras}` : ''}`,
+        subtitle: `Live ${bundle.rigType} • ID ${live.uid}${extras ? ` • ${extras}` : ''}`,
         imageUrl: live.detail?.imageUrl || null,
       });
 
@@ -593,6 +600,7 @@ class AvatarStudioApp {
 
   _getCompilerOptions() {
     return {
+      rigType: document.getElementById('select-rig-type').value,
       exportMode: document.getElementById('select-export-mode').value,
       targetHeight: Number(document.getElementById('range-height').value) || 2.2,
       smoothBlend: Number(document.getElementById('range-blend').value) / 100,
@@ -601,11 +609,39 @@ class AvatarStudioApp {
     };
   }
 
+  async recompileCurrent() {
+    if (!this.currentBundle) return;
+    if (this.currentBundle.liveParams) {
+      const lp = this.currentBundle.liveParams;
+      const rigType = document.getElementById('select-rig-type').value;
+      const rebuilt = await buildProceduralAvatarBundle(
+        lp.username,
+        lp.avatarProfile,
+        lp.detail,
+        lp.liveAssets,
+        { rigType }
+      );
+      await this.compileAndRender(rebuilt);
+    } else {
+      await this.compileAndRender(this.currentBundle);
+    }
+  }
+
   async compileAndRender(bundle) {
     this.currentBundle = bundle;
     const opts = this._getCompilerOptions();
     const compiled = await compileRiggedScene(bundle, this.wasmRigger, opts);
     this.currentCompiled = compiled;
+
+    const defs = compiled.boneDefs || BONE_DEFS;
+    if (!defs.some((d) => d.index === this.selectedBoneIndex)) {
+      const headDef = defs.find((d) => d.name === 'Head') || defs[0];
+      this.selectedBoneIndex = headDef ? headDef.index : 0;
+    }
+    const selDef = defs.find((d) => d.index === this.selectedBoneIndex) || defs[0];
+    if (selDef) {
+      document.getElementById('selected-bone-label').textContent = `Selected: ${selDef.name}`;
+    }
 
     this._setStageOverlay(false);
     this.viewport.setCompiledAvatar(compiled);
@@ -653,7 +689,8 @@ class AvatarStudioApp {
       mappedByBone.get(g.boneIndex).push(g.name);
     }
 
-    for (const def of BONE_DEFS) {
+    const defs = compiled.boneDefs || BONE_DEFS;
+    for (const def of defs) {
       const row = document.createElement('div');
       row.className = `bone-item${def.index === this.selectedBoneIndex ? ' active' : ''}`;
       const groups = mappedByBone.get(def.index) || [];

@@ -1,6 +1,6 @@
 // Direct CORS-enabled Roblox API client for static GitHub Pages & client-side builds.
 // Resolves any Roblox username/ID, fetches live Avatar v2 (colors, scales, R15/R6, assets),
-// worn classic Shirt/Pants/T-Shirt/Face textures, and classic accessory .mesh + textures.
+// worn classic Shirt/Pants/T-Shirt/Face textures, classic Heads, and XML + RBXM accessories (.mesh v1..v4).
 
 const RO_USERS = 'https://users.roproxy.com';
 const RO_AVATAR = 'https://avatar.roproxy.com';
@@ -62,6 +62,191 @@ function extractAssetIdFromStr(str) {
   return digits ? digits[0] : null;
 }
 
+// ---------- RBXM Binary Decoder (<roblox! + LZ4 Block) ----------
+
+function lz4DecompressBlock(src, ulen) {
+  const out = new Uint8Array(ulen);
+  let i = 0;
+  let o = 0;
+  const n = src.length;
+  while (i < n && o < ulen) {
+    const token = src[i++];
+    let lit = token >>> 4;
+    if (lit === 15) {
+      while (i < n) {
+        const b = src[i++];
+        lit += b;
+        if (b !== 255) break;
+      }
+    }
+    for (let k = 0; k < lit && i < n && o < ulen; k++) {
+      out[o++] = src[i++];
+    }
+    if (i >= n || o >= ulen) break;
+    const off = src[i] | (src[i + 1] << 8);
+    i += 2;
+    if (off === 0) break;
+    let mlen = (token & 0x0f) + 4;
+    if ((token & 0x0f) === 15) {
+      while (i < n) {
+        const b = src[i++];
+        mlen += b;
+        if (b !== 255) break;
+      }
+    }
+    let ref = o - off;
+    for (let k = 0; k < mlen && o < ulen; k++) {
+      out[o++] = out[ref++];
+    }
+  }
+  return out;
+}
+
+function readRblxFloat32(dv, offset) {
+  const u = dv.getUint32(offset, false); // big-endian
+  const ieee = ((u >>> 1) | ((u & 1) << 31)) >>> 0;
+  const buf = new ArrayBuffer(4);
+  const tmp = new DataView(buf);
+  tmp.setUint32(0, ieee, true);
+  return tmp.getFloat32(0, true);
+}
+
+/**
+ * Parses binary RBXM (<roblox!) chunks (INST + PROP) to extract
+ * SpecialMesh/MeshPart MeshId, TextureId, Scale, and Attachment/AttachmentPoint transforms.
+ */
+export function parseRbxmBinary(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  if (bytes.length < 32) return null;
+  const magic = new TextDecoder().decode(bytes.subarray(0, 8));
+  if (magic !== '<roblox!') return null;
+
+  const dv = new DataView(arrayBuffer);
+  const numTypes = dv.getUint32(16, true);
+  const types = new Map(); // tid -> { className, count, props: {} }
+
+  let pos = 32;
+  while (pos + 16 <= bytes.length) {
+    const cname = new TextDecoder().decode(bytes.subarray(pos, pos + 4)).replace(/\0+$/, '');
+    const clen = dv.getUint32(pos + 4, true);
+    const ulen = dv.getUint32(pos + 8, true);
+    pos += 16;
+
+    const payloadLen = clen === 0 ? ulen : clen;
+    if (pos + payloadLen > bytes.length) break;
+    const raw = bytes.subarray(pos, pos + payloadLen);
+    pos += payloadLen;
+
+    if (cname === 'END') break;
+    if (clen > 0 && raw.length >= 4 && raw[0] === 0x28 && raw[1] === 0xb5 && raw[2] === 0x2f && raw[3] === 0xfd) {
+      // Zstd compressed chunk not supported in pure minimal decoder
+      continue;
+    }
+
+    const chunk = clen === 0 ? raw : lz4DecompressBlock(raw, ulen);
+    const cdv = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+
+    if (cname === 'INST' && chunk.length >= 13) {
+      const tid = cdv.getUint32(0, true);
+      const nlen = cdv.getUint32(4, true);
+      if (8 + nlen + 5 <= chunk.length) {
+        const className = new TextDecoder().decode(chunk.subarray(8, 8 + nlen));
+        const count = cdv.getUint32(9 + nlen, true);
+        if (types.size <= numTypes + 10) {
+          types.set(tid, { className, count, props: {} });
+        }
+      }
+    } else if (cname === 'PROP' && chunk.length >= 10) {
+      const tid = cdv.getUint32(0, true);
+      const nlen = cdv.getUint32(4, true);
+      const entry = types.get(tid);
+      if (!entry || 9 + nlen > chunk.length) continue;
+      const pname = new TextDecoder().decode(chunk.subarray(8, 8 + nlen));
+      const ptype = chunk[8 + nlen];
+      const val = chunk.subarray(9 + nlen);
+      const vdv = new DataView(val.buffer, val.byteOffset, val.byteLength);
+      const n = entry.count;
+
+      if (ptype === 1) {
+        // String array
+        const arr = [];
+        let p = 0;
+        for (let i = 0; i < n && p + 4 <= val.length; i++) {
+          const sl = vdv.getUint32(p, true);
+          p += 4;
+          const s = p + sl <= val.length ? new TextDecoder().decode(val.subarray(p, p + sl)) : '';
+          p += sl;
+          arr.push(s);
+        }
+        entry.props[pname] = arr;
+      } else if (ptype === 14 && val.length >= n * 12) {
+        // Vector3 transposed stream
+        const arr = [];
+        for (let i = 0; i < n; i++) {
+          arr.push([
+            readRblxFloat32(vdv, i * 4),
+            readRblxFloat32(vdv, n * 4 + i * 4),
+            readRblxFloat32(vdv, n * 8 + i * 4),
+          ]);
+        }
+        entry.props[pname] = arr;
+      } else if (ptype === 16 && val.length >= n) {
+        // CFrame orientations followed by transposed X,Y,Z
+        let p = 0;
+        for (let i = 0; i < n && p < val.length; i++) {
+          const rotId = val[p++];
+          if (rotId === 0) p += 36;
+        }
+        if (p + n * 12 <= val.length) {
+          const arr = [];
+          for (let i = 0; i < n; i++) {
+            arr.push({
+              x: readRblxFloat32(vdv, p + i * 4),
+              y: readRblxFloat32(vdv, p + n * 4 + i * 4),
+              z: readRblxFloat32(vdv, p + n * 8 + i * 4),
+            });
+          }
+          entry.props[pname] = arr;
+        }
+      }
+    }
+  }
+
+  let meshId = null;
+  let texId = null;
+  let scale = [1, 1, 1];
+  let attachName = null;
+  let attachPoint = null;
+
+  for (const entry of types.values()) {
+    if (entry.className === 'SpecialMesh' || entry.className === 'FileMesh' || entry.className === 'MeshPart') {
+      const mStr = entry.props.MeshId?.[0] || entry.props.MeshID?.[0];
+      const tStr = entry.props.TextureId?.[0] || entry.props.TextureID?.[0];
+      if (mStr && !meshId) meshId = extractAssetIdFromStr(mStr);
+      if (tStr && !texId) texId = extractAssetIdFromStr(tStr);
+      if (entry.props.Scale?.[0]) scale = entry.props.Scale[0];
+    } else if (entry.className === 'Attachment') {
+      const names = entry.props.Name || [];
+      const cfs = entry.props.CFrame || [];
+      for (let i = 0; i < names.length; i++) {
+        if (/Attachment$/i.test(names[i]) && !/RigAttachment$/i.test(names[i])) {
+          attachName = names[i];
+          if (cfs[i]) attachPoint = cfs[i];
+          break;
+        }
+      }
+    } else if (entry.className === 'Accessory' && !attachPoint) {
+      if (entry.props.AttachmentPoint?.[0]) {
+        attachPoint = entry.props.AttachmentPoint[0];
+      }
+    }
+  }
+
+  return { meshId, texId, scale, attachName, attachPoint };
+}
+
+// ---------- XML Asset Helpers ----------
+
 function parseXmlTextTag(doc, tagNames, propName) {
   for (const tag of tagNames) {
     const els = doc.getElementsByTagName(tag);
@@ -109,11 +294,9 @@ function parseCFrameTag(parentEl, propName) {
   return null;
 }
 
-/**
- * Decodes Roblox ASCII (version 1.00 / 1.01) or binary (version 2.00 / 3.00) .mesh files
- * into flat vertex/normal/uv/index arrays.
- */
-function parseRobloxMeshBinary(arrayBuffer) {
+// ---------- Roblox .mesh Decoder (v1.00, v1.01, v2.00, v3.00, v4.00, v4.01) ----------
+
+export function parseRobloxMeshBinary(arrayBuffer) {
   const bytes = new Uint8Array(arrayBuffer);
   const headerProbe = new TextDecoder().decode(bytes.subarray(0, Math.min(64, bytes.length)));
   const nlIdx = headerProbe.indexOf('\n');
@@ -140,11 +323,10 @@ function parseRobloxMeshBinary(arrayBuffer) {
       const t = numMatches[i * 3 + 2].slice(1, -1).split(',').map(Number);
       positions.push(p[0] * scaleFix, p[1] * scaleFix, p[2] * scaleFix);
       normals.push(n[0] || 0, n[1] || 1, n[2] || 0);
-      // Roblox mesh v1 UV V is inverted relative to OBJ (1 - v)
       uvs.push(t[0] || 0, 1.0 - (t[1] || 0));
     }
 
-    return { positions, normals, uvs, indices: null };
+    return { positions, normals, uvs };
   }
 
   if (versionLine.startsWith('version 2.') || versionLine.startsWith('version 3.')) {
@@ -153,17 +335,12 @@ function parseRobloxMeshBinary(arrayBuffer) {
     const headerSize = dv.getUint16(0, true);
     const vertexSize = dv.getUint8(2);
     const faceSize = dv.getUint8(3);
-    let numVerts = 0;
-    let numFaces = 0;
-
-    if (versionLine.startsWith('version 2.')) {
-      numVerts = dv.getUint32(4, true);
-      numFaces = dv.getUint32(8, true);
-    } else {
-      // v3 has sizeof_LOD (2) + numLODs (2) at bytes 4..7
-      numVerts = dv.getUint32(8, true);
-      numFaces = dv.getUint32(12, true);
-    }
+    const numVerts = versionLine.startsWith('version 2.')
+      ? dv.getUint32(4, true)
+      : dv.getUint32(8, true);
+    const numFaces = versionLine.startsWith('version 2.')
+      ? dv.getUint32(8, true)
+      : dv.getUint32(12, true);
 
     if (numVerts <= 0 || numFaces <= 0 || vertexSize < 36 || faceSize < 12) return null;
     const vertBase = dataOffset + headerSize;
@@ -208,20 +385,89 @@ function parseRobloxMeshBinary(arrayBuffer) {
       }
     }
 
-    return { positions, normals, uvs, indices: null };
+    return { positions, normals, uvs };
+  }
+
+  if (versionLine.startsWith('version 4.')) {
+    const dataOffset = nlIdx + 1;
+    if (dataOffset + 24 > arrayBuffer.byteLength) return null;
+    const dv = new DataView(arrayBuffer, dataOffset);
+    const headerSize = dv.getUint16(0, true);
+    const numVerts = dv.getUint32(4, true);
+    const numFaces = dv.getUint32(8, true);
+    const numLODs = dv.getUint16(12, true);
+    const numBones = dv.getUint16(14, true);
+    const szBoneNames = dv.getUint32(16, true);
+    const numSubsets = dv.getUint16(20, true);
+
+    const vertexSize = 40;
+    const envelopeSize = numBones > 0 ? 8 : 0;
+    const vertBase = dataOffset + headerSize;
+    const faceBase = vertBase + numVerts * (vertexSize + envelopeSize);
+    if (numVerts <= 0 || numFaces <= 0 || faceBase + numFaces * 12 > arrayBuffer.byteLength) {
+      return null;
+    }
+
+    const fullDv = new DataView(arrayBuffer);
+    const rawPos = [];
+    const rawNorm = [];
+    const rawUv = [];
+    for (let v = 0; v < numVerts; v++) {
+      const off = vertBase + v * vertexSize;
+      rawPos.push([
+        fullDv.getFloat32(off + 0, true),
+        fullDv.getFloat32(off + 4, true),
+        fullDv.getFloat32(off + 8, true),
+      ]);
+      rawNorm.push([
+        fullDv.getFloat32(off + 12, true),
+        fullDv.getFloat32(off + 16, true),
+        fullDv.getFloat32(off + 20, true),
+      ]);
+      rawUv.push([
+        fullDv.getFloat32(off + 24, true),
+        1.0 - fullDv.getFloat32(off + 28, true),
+      ]);
+    }
+
+    // Read LOD 0 face count if LOD offsets exist
+    let lod0Faces = numFaces;
+    const lodBase = faceBase + numFaces * 12;
+    if (numLODs >= 2 && lodBase + 8 <= arrayBuffer.byteLength) {
+      const end0 = fullDv.getUint32(lodBase + 4, true);
+      if (end0 > 0 && end0 <= numFaces) lod0Faces = end0;
+    }
+    void szBoneNames;
+    void numSubsets;
+
+    const positions = [];
+    const normals = [];
+    const uvs = [];
+    for (let f = 0; f < lod0Faces; f++) {
+      const fOff = faceBase + f * 12;
+      const a = fullDv.getUint32(fOff + 0, true);
+      const b = fullDv.getUint32(fOff + 4, true);
+      const c = fullDv.getUint32(fOff + 8, true);
+      if (a >= numVerts || b >= numVerts || c >= numVerts) continue;
+      for (const idx of [a, b, c]) {
+        positions.push(rawPos[idx][0], rawPos[idx][1], rawPos[idx][2]);
+        normals.push(rawNorm[idx][0], rawNorm[idx][1], rawNorm[idx][2]);
+        uvs.push(rawUv[idx][0], rawUv[idx][1]);
+      }
+    }
+
+    return { positions, normals, uvs };
   }
 
   return null;
 }
 
-async function fetchAssetTextOrXml(assetId) {
+// ---------- Asset Delivery Helpers ----------
+
+async function fetchAssetBuffer(assetId) {
   const res = await fetch(`${RO_ASSETS}/v1/asset/?id=${encodeURIComponent(assetId)}`);
   if (!res.ok) return null;
-  const buf = await res.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  const head = new TextDecoder().decode(bytes.subarray(0, 16));
-  if (head.startsWith('<roblox!')) return null; // Binary RBXM
-  return new TextDecoder().decode(bytes);
+  return res.arrayBuffer();
 }
 
 async function fetchAssetImage(assetId) {
@@ -229,7 +475,6 @@ async function fetchAssetImage(assetId) {
   if (!res.ok) return null;
   const blob = await res.blob();
   if (blob.size < 64) return null;
-  // Check PNG/JPEG/WEBP header or let browser decode
   const head = new Uint8Array(await blob.slice(0, 8).arrayBuffer());
   const isPng = head[0] === 0x89 && head[1] === 0x50;
   const isJpg = head[0] === 0xff && head[1] === 0xd8;
@@ -240,8 +485,11 @@ async function fetchAssetImage(assetId) {
 
 async function fetchTemplateTexture(assetId, propNames) {
   try {
-    const xmlText = await fetchAssetTextOrXml(assetId);
-    if (!xmlText) return null;
+    const buf = await fetchAssetBuffer(assetId);
+    if (!buf) return null;
+    const head = new TextDecoder().decode(new Uint8Array(buf).subarray(0, 16));
+    if (head.startsWith('<roblox!')) return null;
+    const xmlText = new TextDecoder().decode(buf);
     const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
     for (const prop of propNames) {
       const val = parseXmlTextTag(doc, ['Content'], prop);
@@ -251,54 +499,81 @@ async function fetchTemplateTexture(assetId, propNames) {
         if (img) return img;
       }
     }
-  } catch (_) {
-    // Graceful fallback if asset is private or unavailable
-  }
+  } catch (_) {}
   return null;
+}
+
+function parseAccessoryFromXml(xmlText) {
+  const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
+  const accEl = doc.getElementsByTagName('Item')[0];
+  if (!accEl) return null;
+
+  const meshIdStr = parseXmlTextTag(doc, ['Content'], 'MeshId');
+  const texIdStr = parseXmlTextTag(doc, ['Content'], 'TextureId');
+  const meshId = extractAssetIdFromStr(meshIdStr);
+  if (!meshId) return null;
+
+  let scale = [1, 1, 1];
+  let attachName = null;
+  let attachPoint = null;
+
+  const items = doc.getElementsByTagName('Item');
+  for (const item of items) {
+    const cls = item.getAttribute('class');
+    if ((cls === 'SpecialMesh' || cls === 'FileMesh') && scale[0] === 1) {
+      scale = parseVector3Tag(item, 'Scale', [1, 1, 1]);
+    } else if (cls === 'Attachment' && !attachName) {
+      const nameEls = item.getElementsByTagName('string');
+      let foundName = '';
+      for (const s of nameEls) {
+        if (s.getAttribute('name') === 'Name') foundName = s.textContent.trim();
+      }
+      if (/Attachment$/i.test(foundName)) {
+        attachName = foundName;
+        attachPoint = parseCFrameTag(item, 'CFrame');
+      }
+    }
+  }
+
+  if (!attachPoint) {
+    attachPoint = parseCFrameTag(accEl, 'AttachmentPoint') || { x: 0, y: 0, z: 0 };
+  }
+
+  return {
+    meshId,
+    texId: extractAssetIdFromStr(texIdStr),
+    scale,
+    attachName,
+    attachPoint,
+  };
 }
 
 async function fetchClassicAccessory(asset) {
   try {
-    const xmlText = await fetchAssetTextOrXml(asset.id);
-    if (!xmlText) return null;
-    const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
-    const accEl = doc.getElementsByTagName('Item')[0];
-    if (!accEl) return null;
+    const buf = await fetchAssetBuffer(asset.id);
+    if (!buf) return null;
+    const head = new TextDecoder().decode(new Uint8Array(buf).subarray(0, 16));
 
-    const attachPoint = parseCFrameTag(accEl, 'AttachmentPoint') || { x: 0, y: 0, z: 0 };
-    const meshIdStr = parseXmlTextTag(doc, ['Content'], 'MeshId');
-    const texIdStr = parseXmlTextTag(doc, ['Content'], 'TextureId');
-    const meshId = extractAssetIdFromStr(meshIdStr);
-    const texId = extractAssetIdFromStr(texIdStr);
-    if (!meshId) return null;
+    const parsed = head.startsWith('<roblox!')
+      ? parseRbxmBinary(buf)
+      : parseAccessoryFromXml(new TextDecoder().decode(buf));
 
-    let meshScale = [1, 1, 1];
-    const items = doc.getElementsByTagName('Item');
-    for (const item of items) {
-      const cls = item.getAttribute('class');
-      if (cls === 'SpecialMesh' || cls === 'FileMesh') {
-        meshScale = parseVector3Tag(item, 'Scale', [1, 1, 1]);
-        break;
-      }
-    }
+    if (!parsed || !parsed.meshId) return null;
 
-    const meshRes = await fetch(`${RO_ASSETS}/v1/asset/?id=${encodeURIComponent(meshId)}`);
-    if (!meshRes.ok) return null;
-    const meshData = parseRobloxMeshBinary(await meshRes.arrayBuffer());
+    const meshBuf = await fetchAssetBuffer(parsed.meshId);
+    if (!meshBuf) return null;
+    const meshData = parseRobloxMeshBinary(meshBuf);
     if (!meshData || meshData.positions.length === 0) return null;
 
-    const tex = texId ? await fetchAssetImage(texId) : null;
-
-    // Determine target anchor based on assetType name
-    const typeName = asset.assetType?.name || '';
-    const anchor = /Back|Front|Shoulder|Waist|Neck/i.test(typeName) ? 'Torso' : 'Head';
+    const tex = parsed.texId ? await fetchAssetImage(parsed.texId) : null;
 
     return {
       id: asset.id,
       name: asset.name || `Accessory_${asset.id}`,
-      anchor,
-      attachPoint,
-      meshScale,
+      assetTypeName: asset.assetType?.name || '',
+      attachName: parsed.attachName,
+      attachPoint: parsed.attachPoint || { x: 0, y: 0, z: 0 },
+      meshScale: parsed.scale || [1, 1, 1],
       meshData,
       tex,
     };
@@ -306,6 +581,34 @@ async function fetchClassicAccessory(asset) {
     return null;
   }
 }
+
+async function fetchCustomHeadMesh(headAsset) {
+  if (!headAsset) return null;
+  try {
+    const buf = await fetchAssetBuffer(headAsset.id);
+    if (!buf) return null;
+    const head = new TextDecoder().decode(new Uint8Array(buf).subarray(0, 16));
+    const parsed = head.startsWith('<roblox!')
+      ? parseRbxmBinary(buf)
+      : parseAccessoryFromXml(new TextDecoder().decode(buf));
+
+    if (!parsed || !parsed.meshId) return null;
+    const meshBuf = await fetchAssetBuffer(parsed.meshId);
+    if (!meshBuf) return null;
+    const meshData = parseRobloxMeshBinary(meshBuf);
+    if (!meshData || meshData.positions.length === 0) return null;
+
+    return {
+      name: headAsset.name || 'CustomHead',
+      scale: parsed.scale || [1, 1, 1],
+      meshData,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+// ---------- Public Exports ----------
 
 export async function resolveUserIdDirect(usernameOrId) {
   const clean = String(usernameOrId || '').trim();
@@ -321,7 +624,6 @@ export async function resolveUserIdDirect(usernameOrId) {
     if (cached && /^\d+$/.test(cached)) return Number(cached);
   } catch (_) {}
 
-  // Primary: POST /v1/usernames/users
   try {
     const data = await fetchJsonWithRetry(
       `${RO_USERS}/v1/usernames/users`,
@@ -337,13 +639,8 @@ export async function resolveUserIdDirect(usernameOrId) {
       try { sessionStorage.setItem(cacheKey, String(uid)); } catch (_) {}
       return uid;
     }
-  } catch (err) {
-    if (err.status !== 429 && err.status !== 403) {
-      // Continue to search fallback
-    }
-  }
+  } catch (_) {}
 
-  // Fallback: GET /v1/users/search
   const searchData = await fetchJsonWithRetry(
     `${RO_USERS}/v1/users/search?keyword=${encodeURIComponent(clean)}&limit=10`,
     {},
@@ -387,21 +684,24 @@ export async function fetchLiveUserBundleDirect(usernameOrId) {
     detail.imageUrl = thumbRes.data[0].imageUrl;
   }
 
-  // Fetch worn Shirt, Pants, T-Shirt, Face, and up to 6 classic accessories in parallel
   const assets = Array.isArray(avatarV2?.assets) ? avatarV2.assets : [];
   const shirtAsset = assets.find((a) => a.assetType?.id === 11 || a.assetType?.name === 'Shirt');
   const pantsAsset = assets.find((a) => a.assetType?.id === 12 || a.assetType?.name === 'Pants');
   const tshirtAsset = assets.find((a) => a.assetType?.id === 2 || a.assetType?.name === 'TShirt');
   const faceAsset = assets.find((a) => a.assetType?.id === 18 || a.assetType?.name === 'Face');
+  const headAsset =
+    assets.find((a) => a.assetType?.id === 17 || a.assetType?.name === 'Head') ||
+    assets.find((a) => a.assetType?.id === 79 || a.assetType?.name === 'DynamicHead');
 
   const accessoryTypes = new Set([8, 41, 42, 43, 44, 45, 46, 47]);
-  const accAssets = assets.filter((a) => accessoryTypes.has(a.assetType?.id)).slice(0, 6);
+  const accAssets = assets.filter((a) => accessoryTypes.has(a.assetType?.id)).slice(0, 10);
 
-  const [shirtTex, pantsTex, tshirtTex, faceTex, ...accResults] = await Promise.all([
+  const [shirtTex, pantsTex, tshirtTex, faceTex, headMesh, ...accResults] = await Promise.all([
     shirtAsset ? fetchTemplateTexture(shirtAsset.id, ['ShirtTemplate']) : Promise.resolve(null),
     pantsAsset ? fetchTemplateTexture(pantsAsset.id, ['PantsTemplate']) : Promise.resolve(null),
     tshirtAsset ? fetchTemplateTexture(tshirtAsset.id, ['Graphic']) : Promise.resolve(null),
     faceAsset ? fetchTemplateTexture(faceAsset.id, ['Texture']) : Promise.resolve(null),
+    headAsset ? fetchCustomHeadMesh(headAsset) : Promise.resolve(null),
     ...accAssets.map((a) => fetchClassicAccessory(a)),
   ]);
 
@@ -415,6 +715,7 @@ export async function fetchLiveUserBundleDirect(usernameOrId) {
     pantsTex,
     tshirtTex,
     faceTex,
+    headMesh,
     accessories,
   };
 }
