@@ -259,14 +259,65 @@ export async function loadBundleFromFiles(fileList) {
   };
 }
 
+function hex3ToRgb(hex, fallback) {
+  if (!hex || typeof hex !== 'string') return fallback;
+  const clean = hex.replace(/^#/, '').trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function rectToUvQuad(px, py, pw, ph, vBotFrac = 0, vTopFrac = 1) {
+  const W = 585;
+  const H = 559;
+  const u0 = px / W;
+  const u1 = (px + pw) / W;
+  // OBJ UV v=1 is top of image (py=0), v=0 is bottom (py=559)
+  const yTopFull = 1.0 - py / H;
+  const yBotFull = 1.0 - (py + ph) / H;
+  const v0 = yBotFull + (yTopFull - yBotFull) * vBotFrac;
+  const v1 = yBotFull + (yTopFull - yBotFull) * vTopFrac;
+  return [
+    [u0, v0],
+    [u1, v0],
+    [u1, v1],
+    [u0, v1],
+  ];
+}
+
+async function paintTemplateSheet(bgLeftHex, bgRightHex, layers) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 585;
+  canvas.height = 559;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = bgLeftHex;
+  ctx.fillRect(0, 0, 293, 559);
+  ctx.fillStyle = bgRightHex || bgLeftHex;
+  ctx.fillRect(293, 0, 292, 559);
+  for (const layer of layers) {
+    if (!layer || !layer.image) continue;
+    if (layer.rect) {
+      ctx.drawImage(layer.image, layer.rect[0], layer.rect[1], layer.rect[2], layer.rect[3]);
+    } else {
+      ctx.drawImage(layer.image, 0, 0, 585, 559);
+    }
+  }
+  const url = canvas.toDataURL('image/png');
+  const image = await loadImage(url);
+  return { image, url };
+}
+
 /**
- * Generates an accurate parametric R15/R6 Roblox OBJ + MTL + face texture
- * from Roblox's public avatar metadata (scales + bodyColors + playerAvatarType)
- * when live 3D OBJ endpoints are gated by Roblox authentication.
+ * Generates an accurate R15/R6 Roblox OBJ + MTL + composited Shirt/Pants/Face/Accessory bundle
+ * from Roblox's live avatar metadata (bodyColor3s, scales, playerAvatarType, worn textures & accessories).
  */
-export async function buildProceduralAvatarBundle(username, avatarProfile, detail = null) {
+export async function buildProceduralAvatarBundle(username, avatarProfile, detail = null, liveAssets = {}) {
   const scales = avatarProfile?.scales || {};
   const bodyColors = avatarProfile?.bodyColors || {};
+  const color3s = avatarProfile?.bodyColor3s || {};
   const isR6 = avatarProfile?.playerAvatarType === 'R6';
 
   const hScale = Number(scales.height) || 1.0;
@@ -274,60 +325,110 @@ export async function buildProceduralAvatarBundle(username, avatarProfile, detai
   const dScale = Number(scales.depth) || 1.0;
   const headScale = Number(scales.head) || 1.0;
 
-  const headRgb = brickColorToRgb(bodyColors.headColorId, [245, 205, 48]);
-  const torsoRgb = brickColorToRgb(bodyColors.torsoColorId, [13, 105, 172]);
-  const lArmRgb = brickColorToRgb(bodyColors.leftArmColorId, headRgb);
-  const rArmRgb = brickColorToRgb(bodyColors.rightArmColorId, headRgb);
-  const lLegRgb = brickColorToRgb(bodyColors.leftLegColorId, [164, 189, 71]);
-  const rLegRgb = brickColorToRgb(bodyColors.rightLegColorId, [164, 189, 71]);
+  const headRgb = hex3ToRgb(color3s.headColor3, brickColorToRgb(bodyColors.headColorId, [245, 205, 48]));
+  const torsoRgb = hex3ToRgb(color3s.torsoColor3, brickColorToRgb(bodyColors.torsoColorId, [13, 105, 172]));
+  const lArmRgb = hex3ToRgb(color3s.leftArmColor3, brickColorToRgb(bodyColors.leftArmColorId, headRgb));
+  const rArmRgb = hex3ToRgb(color3s.rightArmColor3, brickColorToRgb(bodyColors.rightArmColorId, headRgb));
+  const lLegRgb = hex3ToRgb(color3s.leftLegColor3, brickColorToRgb(bodyColors.leftLegColorId, [164, 189, 71]));
+  const rLegRgb = hex3ToRgb(color3s.rightLegColor3, brickColorToRgb(bodyColors.rightLegColorId, [164, 189, 71]));
 
-  // Paint crisp Roblox classic smiley face texture on canvas
+  const { shirtTex, pantsTex, tshirtTex, faceTex, accessories = [] } = liveAssets || {};
+
+  // 1. Paint Head Face Texture (real worn Face decal over headColor3, or classic smile)
   const faceCanvas = document.createElement('canvas');
   faceCanvas.width = 256;
   faceCanvas.height = 256;
   const fctx = faceCanvas.getContext('2d');
   fctx.fillStyle = rgbToHex(headRgb);
   fctx.fillRect(0, 0, 256, 256);
-  // Eyes & classic smile in front-UV center
-  fctx.fillStyle = '#18191c';
-  fctx.beginPath();
-  fctx.ellipse(98, 106, 10, 17, 0, 0, Math.PI * 2);
-  fctx.ellipse(158, 106, 10, 17, 0, 0, Math.PI * 2);
-  fctx.fill();
-  fctx.strokeStyle = '#18191c';
-  fctx.lineWidth = 10;
-  fctx.lineCap = 'round';
-  fctx.beginPath();
-  fctx.arc(128, 132, 42, 0.2 * Math.PI, 0.8 * Math.PI);
-  fctx.stroke();
-
+  if (faceTex?.image) {
+    fctx.drawImage(faceTex.image, 16, 16, 224, 224);
+  } else {
+    fctx.fillStyle = '#18191c';
+    fctx.beginPath();
+    fctx.ellipse(98, 106, 10, 17, 0, 0, Math.PI * 2);
+    fctx.ellipse(158, 106, 10, 17, 0, 0, Math.PI * 2);
+    fctx.fill();
+    fctx.strokeStyle = '#18191c';
+    fctx.lineWidth = 10;
+    fctx.lineCap = 'round';
+    fctx.beginPath();
+    fctx.arc(128, 132, 42, 0.2 * Math.PI, 0.8 * Math.PI);
+    fctx.stroke();
+  }
   const faceUrl = faceCanvas.toDataURL('image/png');
   const faceImage = await loadImage(faceUrl);
 
-  const makeBoxPart = (name, matName, cx, cy, cz, sx, sy, sz, isHead = false) => {
+  // 2. Paint 585x559 Roblox clothing sheets for Torso, Arms, and Legs
+  const [torsoSheet, armsSheet, legsSheet] = await Promise.all([
+    paintTemplateSheet(rgbToHex(torsoRgb), rgbToHex(torsoRgb), [
+      pantsTex,
+      shirtTex,
+      tshirtTex ? { image: tshirtTex.image, rect: [231, 74, 128, 128] } : null,
+    ]),
+    paintTemplateSheet(rgbToHex(rArmRgb), rgbToHex(lArmRgb), [shirtTex]),
+    paintTemplateSheet(rgbToHex(rLegRgb), rgbToHex(lLegRgb), [pantsTex]),
+  ]);
+
+  const makeBoxPart = (name, matName, cx, cy, cz, sx, sy, sz, uvMap) => {
     const hx = sx / 2;
     const hy = sy / 2;
     const hz = sz / 2;
     const corners = [
-      [cx - hx, cy - hy, cz + hz],
-      [cx + hx, cy - hy, cz + hz],
-      [cx + hx, cy + hy, cz + hz],
-      [cx - hx, cy + hy, cz + hz],
-      [cx - hx, cy - hy, cz - hz],
-      [cx + hx, cy - hy, cz - hz],
-      [cx + hx, cy + hy, cz - hz],
-      [cx - hx, cy + hy, cz - hz],
+      [cx - hx, cy - hy, cz + hz], // 0: -X -Y +Z
+      [cx + hx, cy - hy, cz + hz], // 1: +X -Y +Z
+      [cx + hx, cy + hy, cz + hz], // 2: +X +Y +Z
+      [cx - hx, cy + hy, cz + hz], // 3: -X +Y +Z
+      [cx - hx, cy - hy, cz - hz], // 4: -X -Y -Z
+      [cx + hx, cy - hy, cz - hz], // 5: +X -Y -Z
+      [cx + hx, cy + hy, cz - hz], // 6: +X +Y -Z
+      [cx - hx, cy + hy, cz - hz], // 7: -X +Y -Z
     ];
-    // Roblox OBJ faces -Z, so front face is -Z (indices 5,4,7,6)
+    // Roblox OBJ faces -Z as Front (+X is character's Right, -X is character's Left before 180Y rotation)
+    const fallbackQuad = [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]];
     const faces = [
-      { idx: [5, 4, 7, 6], uv: isHead ? [[0, 0], [1, 0], [1, 1], [0, 1]] : [[0, 0], [1, 0], [1, 1], [0, 1]] }, // Front (-Z)
-      { idx: [0, 1, 2, 3], uv: [[0.02, 0.02], [0.08, 0.02], [0.08, 0.08], [0.02, 0.08]] }, // Back (+Z)
-      { idx: [4, 0, 3, 7], uv: [[0.02, 0.02], [0.08, 0.02], [0.08, 0.08], [0.02, 0.08]] }, // Left (-X)
-      { idx: [1, 5, 6, 2], uv: [[0.02, 0.02], [0.08, 0.02], [0.08, 0.08], [0.02, 0.08]] }, // Right (+X)
-      { idx: [3, 2, 6, 7], uv: [[0.02, 0.02], [0.08, 0.02], [0.08, 0.08], [0.02, 0.08]] }, // Top (+Y)
-      { idx: [4, 5, 1, 0], uv: [[0.02, 0.02], [0.08, 0.02], [0.08, 0.08], [0.02, 0.08]] }, // Bottom (-Y)
+      { idx: [5, 4, 7, 6], uv: uvMap.front || fallbackQuad },  // Front (-Z)
+      { idx: [0, 1, 2, 3], uv: uvMap.back || fallbackQuad },   // Back (+Z)
+      { idx: [4, 0, 3, 7], uv: uvMap.left || fallbackQuad },   // Left (-X)
+      { idx: [1, 5, 6, 2], uv: uvMap.right || fallbackQuad },  // Right (+X)
+      { idx: [3, 2, 6, 7], uv: uvMap.top || fallbackQuad },    // Top (+Y)
+      { idx: [4, 5, 1, 0], uv: uvMap.bottom || fallbackQuad }, // Bottom (-Y)
     ];
     return { name, matName, corners, faces };
+  };
+
+  // Standard 585x559 Roblox Shirt/Pants UV islands
+  const torsoUvs = (v0, v1) => ({
+    front: rectToUvQuad(231, 74, 128, 128, v0, v1),
+    back: rectToUvQuad(427, 74, 128, 128, v0, v1),
+    right: rectToUvQuad(165, 74, 64, 128, v0, v1),
+    left: rectToUvQuad(361, 74, 64, 128, v0, v1),
+    top: rectToUvQuad(231, 8, 128, 64, 0, 1),
+    bottom: rectToUvQuad(231, 204, 128, 64, 0, 1),
+  });
+  const rightLimbUvs = (v0, v1) => ({
+    front: rectToUvQuad(217, 355, 64, 128, v0, v1),
+    left: rectToUvQuad(19, 355, 64, 128, v0, v1),
+    back: rectToUvQuad(85, 355, 64, 128, v0, v1),
+    right: rectToUvQuad(151, 355, 64, 128, v0, v1),
+    top: rectToUvQuad(217, 289, 64, 64, 0, 1),
+    bottom: rectToUvQuad(217, 485, 64, 64, 0, 1),
+  });
+  const leftLimbUvs = (v0, v1) => ({
+    front: rectToUvQuad(308, 355, 64, 128, v0, v1),
+    left: rectToUvQuad(374, 355, 64, 128, v0, v1),
+    back: rectToUvQuad(440, 355, 64, 128, v0, v1),
+    right: rectToUvQuad(506, 355, 64, 128, v0, v1),
+    top: rectToUvQuad(308, 289, 64, 64, 0, 1),
+    bottom: rectToUvQuad(308, 485, 64, 64, 0, 1),
+  });
+  const headUvs = {
+    front: [[0, 0], [1, 0], [1, 1], [0, 1]],
+    back: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
+    left: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
+    right: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
+    top: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
+    bottom: [[0.01, 0.01], [0.06, 0.01], [0.06, 0.06], [0.01, 0.06]],
   };
 
   // Build R15 (or R6) segments standing around Y=100 facing -Z (native Roblox layout)
@@ -338,40 +439,42 @@ export async function buildProceduralAvatarBundle(username, avatarProfile, detai
   const torsoW = 2.0 * wScale;
   const depth = 1.0 * dScale;
   const headSize = 1.2 * headScale;
+  const headCenterY = baseY + legH + torsoH + headSize * 0.5;
+  const upperTorsoCenterY = baseY + legH + torsoH * 0.675;
 
   const parts = [];
   if (isR6) {
-    parts.push(makeBoxPart('Player1', 'HeadMtl', 0, baseY + legH + torsoH + headSize * 0.5, 0, headSize, headSize, headSize, true));
-    parts.push(makeBoxPart('Player2', 'TorsoMtl', 0, baseY + legH + torsoH * 0.5, 0, torsoW, torsoH, depth));
-    parts.push(makeBoxPart('Player3', 'LArmMtl', -(torsoW * 0.5 + armW * 0.5), baseY + legH + torsoH * 0.5, 0, armW, torsoH, depth));
-    parts.push(makeBoxPart('Player4', 'RArmMtl', torsoW * 0.5 + armW * 0.5, baseY + legH + torsoH * 0.5, 0, armW, torsoH, depth));
-    parts.push(makeBoxPart('Player5', 'LLegMtl', -torsoW * 0.25, baseY + legH * 0.5, 0, torsoW * 0.48, legH, depth));
-    parts.push(makeBoxPart('Player6', 'RLegMtl', torsoW * 0.25, baseY + legH * 0.5, 0, torsoW * 0.48, legH, depth));
+    parts.push(makeBoxPart('Player1', 'HeadMtl', 0, headCenterY, 0, headSize, headSize, headSize, headUvs));
+    parts.push(makeBoxPart('Player2', 'TorsoMtl', 0, baseY + legH + torsoH * 0.5, 0, torsoW, torsoH, depth, torsoUvs(0, 1)));
+    parts.push(makeBoxPart('Player3', 'ArmsMtl', -(torsoW * 0.5 + armW * 0.5), baseY + legH + torsoH * 0.5, 0, armW, torsoH, depth, leftLimbUvs(0, 1)));
+    parts.push(makeBoxPart('Player4', 'ArmsMtl', torsoW * 0.5 + armW * 0.5, baseY + legH + torsoH * 0.5, 0, armW, torsoH, depth, rightLimbUvs(0, 1)));
+    parts.push(makeBoxPart('Player5', 'LegsMtl', -torsoW * 0.25, baseY + legH * 0.5, 0, torsoW * 0.48, legH, depth, leftLimbUvs(0, 1)));
+    parts.push(makeBoxPart('Player6', 'LegsMtl', torsoW * 0.25, baseY + legH * 0.5, 0, torsoW * 0.48, legH, depth, rightLimbUvs(0, 1)));
   } else {
     const legSegH = legH / 3;
     const armSegH = torsoH / 3;
     // LowerTorso + UpperTorso + Head
-    parts.push(makeBoxPart('Player1', 'TorsoMtl', 0, baseY + legH + torsoH * 0.175, 0, torsoW, torsoH * 0.35, depth));
-    parts.push(makeBoxPart('Player2', 'TorsoMtl', 0, baseY + legH + torsoH * 0.675, 0, torsoW, torsoH * 0.65, depth));
-    parts.push(makeBoxPart('Player3', 'HeadMtl', 0, baseY + legH + torsoH + headSize * 0.5, 0, headSize, headSize, headSize, true));
-    // Left arm (on -X in -Z-facing Roblox coords)
+    parts.push(makeBoxPart('Player1', 'TorsoMtl', 0, baseY + legH + torsoH * 0.175, 0, torsoW, torsoH * 0.35, depth, torsoUvs(0, 0.35)));
+    parts.push(makeBoxPart('Player2', 'TorsoMtl', 0, upperTorsoCenterY, 0, torsoW, torsoH * 0.65, depth, torsoUvs(0.35, 1)));
+    parts.push(makeBoxPart('Player3', 'HeadMtl', 0, headCenterY, 0, headSize, headSize, headSize, headUvs));
+    // Left arm (-X in -Z-facing Roblox coords -> rotates to +X Left in +Z glTF coords)
     const lx = -(torsoW * 0.5 + armW * 0.5);
-    parts.push(makeBoxPart('Player4', 'LArmMtl', lx, baseY + legH + armSegH * 2.5, 0, armW, armSegH * 0.96, depth));
-    parts.push(makeBoxPart('Player5', 'LArmMtl', lx, baseY + legH + armSegH * 1.5, 0, armW, armSegH * 0.96, depth));
-    parts.push(makeBoxPart('Player6', 'LArmMtl', lx, baseY + legH + armSegH * 0.5, 0, armW, armSegH * 0.96, depth));
-    // Right arm (on +X in -Z-facing Roblox coords)
+    parts.push(makeBoxPart('Player4', 'ArmsMtl', lx, baseY + legH + armSegH * 2.5, 0, armW, armSegH * 0.97, depth, leftLimbUvs(0.67, 1)));
+    parts.push(makeBoxPart('Player5', 'ArmsMtl', lx, baseY + legH + armSegH * 1.5, 0, armW, armSegH * 0.97, depth, leftLimbUvs(0.33, 0.67)));
+    parts.push(makeBoxPart('Player6', 'ArmsMtl', lx, baseY + legH + armSegH * 0.5, 0, armW, armSegH * 0.97, depth, leftLimbUvs(0, 0.33)));
+    // Right arm (+X in -Z-facing Roblox coords -> rotates to -X Right in +Z glTF coords)
     const rx = torsoW * 0.5 + armW * 0.5;
-    parts.push(makeBoxPart('Player7', 'RArmMtl', rx, baseY + legH + armSegH * 2.5, 0, armW, armSegH * 0.96, depth));
-    parts.push(makeBoxPart('Player8', 'RArmMtl', rx, baseY + legH + armSegH * 1.5, 0, armW, armSegH * 0.96, depth));
-    parts.push(makeBoxPart('Player9', 'RArmMtl', rx, baseY + legH + armSegH * 0.5, 0, armW, armSegH * 0.96, depth));
+    parts.push(makeBoxPart('Player7', 'ArmsMtl', rx, baseY + legH + armSegH * 2.5, 0, armW, armSegH * 0.97, depth, rightLimbUvs(0.67, 1)));
+    parts.push(makeBoxPart('Player8', 'ArmsMtl', rx, baseY + legH + armSegH * 1.5, 0, armW, armSegH * 0.97, depth, rightLimbUvs(0.33, 0.67)));
+    parts.push(makeBoxPart('Player9', 'ArmsMtl', rx, baseY + legH + armSegH * 0.5, 0, armW, armSegH * 0.97, depth, rightLimbUvs(0, 0.33)));
     // Left leg (-X)
-    parts.push(makeBoxPart('Player10', 'LLegMtl', -torsoW * 0.25, baseY + legSegH * 2.5, 0, torsoW * 0.48, legSegH * 0.96, depth));
-    parts.push(makeBoxPart('Player11', 'LLegMtl', -torsoW * 0.25, baseY + legSegH * 1.5, 0, torsoW * 0.48, legSegH * 0.96, depth));
-    parts.push(makeBoxPart('Player12', 'LLegMtl', -torsoW * 0.25, baseY + legSegH * 0.5, 0, torsoW * 0.48, legSegH * 0.96, depth));
+    parts.push(makeBoxPart('Player10', 'LegsMtl', -torsoW * 0.25, baseY + legSegH * 2.5, 0, torsoW * 0.48, legSegH * 0.97, depth, leftLimbUvs(0.67, 1)));
+    parts.push(makeBoxPart('Player11', 'LegsMtl', -torsoW * 0.25, baseY + legSegH * 1.5, 0, torsoW * 0.48, legSegH * 0.97, depth, leftLimbUvs(0.33, 0.67)));
+    parts.push(makeBoxPart('Player12', 'LegsMtl', -torsoW * 0.25, baseY + legSegH * 0.5, 0, torsoW * 0.48, legSegH * 0.97, depth, leftLimbUvs(0, 0.33)));
     // Right leg (+X)
-    parts.push(makeBoxPart('Player13', 'RLegMtl', torsoW * 0.25, baseY + legSegH * 2.5, 0, torsoW * 0.48, legSegH * 0.96, depth));
-    parts.push(makeBoxPart('Player14', 'RLegMtl', torsoW * 0.25, baseY + legSegH * 1.5, 0, torsoW * 0.48, legSegH * 0.96, depth));
-    parts.push(makeBoxPart('Player15', 'RLegMtl', torsoW * 0.25, baseY + legSegH * 0.5, 0, torsoW * 0.48, legSegH * 0.96, depth));
+    parts.push(makeBoxPart('Player13', 'LegsMtl', torsoW * 0.25, baseY + legSegH * 2.5, 0, torsoW * 0.48, legSegH * 0.97, depth, rightLimbUvs(0.67, 1)));
+    parts.push(makeBoxPart('Player14', 'LegsMtl', torsoW * 0.25, baseY + legSegH * 1.5, 0, torsoW * 0.48, legSegH * 0.97, depth, rightLimbUvs(0.33, 0.67)));
+    parts.push(makeBoxPart('Player15', 'LegsMtl', torsoW * 0.25, baseY + legSegH * 0.5, 0, torsoW * 0.48, legSegH * 0.97, depth, rightLimbUvs(0, 0.33)));
   }
 
   let vOffset = 1;
@@ -406,29 +509,79 @@ export async function buildProceduralAvatarBundle(username, avatarProfile, detai
     vtOffset += 24;
   }
 
-  const fmtKd = (rgb) => `Kd ${(rgb[0] / 255).toFixed(4)} ${(rgb[1] / 255).toFixed(4)} ${(rgb[2] / 255).toFixed(4)}`;
-  const mtlText = [
+  const safePrefix = (username || 'RobloxAvatar').replace(/[^A-Za-z0-9_-]/g, '_');
+  const textures = [
+    { name: `${safePrefix}_Head.png`, image: faceImage, previewUrl: faceUrl },
+    { name: `${safePrefix}_Torso.png`, image: torsoSheet.image, previewUrl: torsoSheet.url },
+    { name: `${safePrefix}_Arms.png`, image: armsSheet.image, previewUrl: armsSheet.url },
+    { name: `${safePrefix}_Legs.png`, image: legsSheet.image, previewUrl: legsSheet.url },
+  ];
+
+  const mtlLines = [
     'newmtl HeadMtl',
     'Kd 1 1 1',
-    `map_Kd ${username}_Face.png`,
+    `map_Kd ${safePrefix}_Head.png`,
     'newmtl TorsoMtl',
-    fmtKd(torsoRgb),
-    'newmtl LArmMtl',
-    fmtKd(lArmRgb),
-    'newmtl RArmMtl',
-    fmtKd(rArmRgb),
-    'newmtl LLegMtl',
-    fmtKd(lLegRgb),
-    'newmtl RLegMtl',
-    fmtKd(rLegRgb),
-  ].join('\n');
+    'Kd 1 1 1',
+    `map_Kd ${safePrefix}_Torso.png`,
+    'newmtl ArmsMtl',
+    'Kd 1 1 1',
+    `map_Kd ${safePrefix}_Arms.png`,
+    'newmtl LegsMtl',
+    'Kd 1 1 1',
+    `map_Kd ${safePrefix}_Legs.png`,
+  ];
+
+  // Append any fetched classic 3D Accessories (Handle1..HandleN)
+  accessories.forEach((acc, idx) => {
+    const handleName = `Handle${idx + 1}`;
+    const matName = `${handleName}Mtl`;
+    const texName = `${safePrefix}_Acc${idx + 1}.png`;
+    const anchorY = acc.anchor === 'Torso' ? upperTorsoCenterY : headCenterY + headSize * 0.45;
+    const ax = -(acc.attachPoint?.x || 0);
+    const ay = anchorY - (acc.attachPoint?.y || 0);
+    const az = -(acc.attachPoint?.z || 0);
+    const [sx, sy, sz] = acc.meshScale || [1, 1, 1];
+    const { positions, uvs } = acc.meshData;
+    const vertCount = Math.floor(positions.length / 3);
+    if (vertCount < 3) return;
+
+    objLines.push(`g ${handleName}`);
+    for (let i = 0; i < vertCount; i++) {
+      const vx = positions[i * 3 + 0] * sx + ax;
+      const vy = positions[i * 3 + 1] * sy + ay;
+      const vz = positions[i * 3 + 2] * sz + az;
+      objLines.push(`v ${vx.toFixed(4)} ${vy.toFixed(4)} ${vz.toFixed(4)}`);
+      const u = uvs[i * 2 + 0] ?? 0.5;
+      const v = uvs[i * 2 + 1] ?? 0.5;
+      objLines.push(`vt ${u.toFixed(4)} ${v.toFixed(4)}`);
+    }
+    objLines.push(`usemtl ${matName}`);
+    for (let i = 0; i + 2 < vertCount; i += 3) {
+      const a = vOffset + i;
+      const b = vOffset + i + 1;
+      const c = vOffset + i + 2;
+      const ta = vtOffset + i;
+      const tb = vtOffset + i + 1;
+      const tc = vtOffset + i + 2;
+      objLines.push(`f ${a}/${ta} ${b}/${tb} ${c}/${tc}`);
+    }
+    vOffset += vertCount;
+    vtOffset += vertCount;
+
+    mtlLines.push(`newmtl ${matName}`, 'Kd 1 1 1');
+    if (acc.tex?.image) {
+      mtlLines.push(`map_Kd ${texName}`);
+      textures.push({ name: texName, image: acc.tex.image, previewUrl: acc.tex.url });
+    }
+  });
 
   return {
-    name: username || 'RobloxAvatar',
-    source: 'procedural-profile',
+    name: detail?.name || username || 'RobloxAvatar',
+    source: 'live-roblox-profile',
     objText: objLines.join('\n'),
-    mtlText,
-    textures: [{ name: `${username}_Face.png`, image: faceImage, previewUrl: faceUrl }],
+    mtlText: mtlLines.join('\n'),
+    textures,
     detail,
     avatar: avatarProfile,
   };

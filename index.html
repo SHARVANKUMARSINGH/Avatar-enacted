@@ -57,11 +57,11 @@
         <!-- Avatar Tab -->
         <div class="tab-pane active" id="tab-avatar">
           <div class="input-row">
-            <input type="text" id="input-username" placeholder="Roblox Username (e.g. Roblox)" value="Roblox" />
+            <input type="text" id="input-username" placeholder="Username or User ID (e.g. builderman)" value="" />
             <button class="btn btn-primary" id="btn-fetch-user">Load</button>
           </div>
           <div class="field-header">
-            <span>Cached &amp; Sample Avatars</span>
+            <span>Cached 3D Samples</span>
           </div>
           <div class="chip-grid" id="sample-user-chips"></div>
           <div id="user-profile-slot"></div>
@@ -158,6 +158,20 @@
     <section class="viewport-wrap">
       <div id="viewport-canvas"></div>
 
+      <div class="stage-placeholder" id="stage-placeholder">
+        <div class="stage-card">
+          <div class="stage-card-title" id="stage-card-title">Load Any Roblox Avatar</div>
+          <div class="stage-card-sub" id="stage-card-sub">
+            Type your Roblox Username or User ID to fetch your avatar, rig it in WebAssembly, and export a Prisma3D-ready .glb.
+          </div>
+          <div class="input-row">
+            <input type="text" id="stage-input-username" placeholder="Enter Roblox Username or ID..." />
+            <button class="btn btn-primary" id="stage-btn-load">Load</button>
+          </div>
+          <div class="chip-grid" id="stage-sample-chips" style="justify-content:center;"></div>
+        </div>
+      </div>
+
       <div class="hud-top">
         <div class="hud-group" id="pose-group">
           <button class="hud-btn active" data-pose="rest">T-Pose (Rest)</button>
@@ -172,6 +186,7 @@
           <button class="hud-btn" id="btn-toggle-wire">Wireframe</button>
           <button class="hud-btn" id="btn-toggle-spin">Turntable</button>
           <button class="hud-btn" id="btn-frame-cam">Frame</button>
+          <button class="hud-btn" id="btn-clear-stage">Clear</button>
         </div>
       </div>
 

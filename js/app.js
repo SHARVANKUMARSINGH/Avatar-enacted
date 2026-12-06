@@ -9,6 +9,12 @@ import {
   compileRiggedScene,
   exportSceneToGLB,
 } from './avatarBuilder.js';
+import {
+  fetchLiveUserBundleDirect,
+  fetchGroupDirect,
+  fetchGameDirect,
+  fetchItemDirect,
+} from './robloxClient.js';
 import { StudioViewport } from './viewport.js';
 
 const STORAGE_KEY = 'avatar_enacted_settings_v1';
@@ -50,7 +56,6 @@ class AvatarStudioApp {
     if (this.settings.apiBase && this.settings.apiBase.trim()) {
       return this.settings.apiBase.trim().replace(/\/+$/, '');
     }
-    // Same-origin when served via Express; empty when on static GitHub Pages without override
     return '';
   }
 
@@ -63,7 +68,6 @@ class AvatarStudioApp {
 
   async _fetchApi(path) {
     const base = this._apiBase();
-    // On github.io without configured apiBase, avoid noisy 404 unless user configured backend
     if (!base && window.location.hostname.endsWith('github.io')) {
       throw new Error('NO_BACKEND_GITHUB_PAGES');
     }
@@ -92,6 +96,47 @@ class AvatarStudioApp {
     }, isError ? 5200 : 3200);
   }
 
+  _setStageOverlay(visible, title, sub) {
+    const el = document.getElementById('stage-placeholder');
+    el.classList.toggle('hidden', !visible);
+    if (title) document.getElementById('stage-card-title').textContent = title;
+    if (sub) document.getElementById('stage-card-sub').textContent = sub;
+  }
+
+  clearCurrentCharacter(loadingMessage = null) {
+    this.viewport.clear();
+    this.currentBundle = null;
+    this.currentCompiled = null;
+    this.boneRotations.clear();
+    this._syncJointSliders();
+
+    document.getElementById('user-profile-slot').innerHTML = '';
+    document.getElementById('item-profile-slot').innerHTML = '';
+    document.getElementById('bone-list').innerHTML = '';
+    document.getElementById('atlas-dim-badge').textContent = '—';
+    document.getElementById('atlas-preview-box').innerHTML =
+      '<span style="color:var(--text-dim);font-size:11px;">No texture compiled yet</span>';
+
+    document.getElementById('stat-rig').textContent = '—';
+    document.getElementById('stat-tris').textContent = '—';
+    document.getElementById('stat-wasm-ms').textContent = '—';
+    document.getElementById('stat-atlas-ms').textContent = '—';
+
+    document.getElementById('btn-export-glb').disabled = true;
+    document.getElementById('btn-download-atlas').disabled = true;
+    document.getElementById('btn-download-zip').disabled = true;
+
+    if (loadingMessage) {
+      this._setStageOverlay(true, loadingMessage, 'Fetching live Roblox avatar & rigging in WebAssembly...');
+    } else {
+      this._setStageOverlay(
+        true,
+        'Load Any Roblox Avatar',
+        'Type your Roblox Username or User ID to fetch your avatar, rig it in WebAssembly, and export a Prisma3D-ready .glb.'
+      );
+    }
+  }
+
   _bindDom() {
     // Tabs
     document.querySelectorAll('.tab-btn').forEach((btn) => {
@@ -103,11 +148,26 @@ class AvatarStudioApp {
       });
     });
 
+    // Keep sidebar & center-stage username inputs synced
+    const sideInput = document.getElementById('input-username');
+    const stageInput = document.getElementById('stage-input-username');
+    sideInput.addEventListener('input', () => {
+      stageInput.value = sideInput.value;
+    });
+    stageInput.addEventListener('input', () => {
+      sideInput.value = stageInput.value;
+    });
+
     // Source fetches
     document.getElementById('btn-fetch-user').addEventListener('click', () => this.loadUserByInput());
-    document.getElementById('input-username').addEventListener('keydown', (e) => {
+    sideInput.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') this.loadUserByInput();
     });
+    document.getElementById('stage-btn-load').addEventListener('click', () => this.loadUserByInput());
+    stageInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') this.loadUserByInput();
+    });
+
     document.getElementById('btn-fetch-item').addEventListener('click', () => this.loadItemByInput());
     document.getElementById('input-itemid').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') this.loadItemByInput();
@@ -165,6 +225,10 @@ class AvatarStudioApp {
     toggleHud('btn-toggle-wire', (on) => this.viewport.setWireframe(on));
     toggleHud('btn-toggle-spin', (on) => this.viewport.setAutoRotate(on));
     document.getElementById('btn-frame-cam').addEventListener('click', () => this.viewport.frameAvatar());
+    document.getElementById('btn-clear-stage').addEventListener('click', () => {
+      this.clearCurrentCharacter();
+      this._toast('Cleared character from stage');
+    });
 
     // Manual joint sliders
     ['x', 'y', 'z'].forEach((axis) => {
@@ -225,7 +289,6 @@ class AvatarStudioApp {
   }
 
   async _boot() {
-    // Initialize WebAssembly engine
     try {
       await this.wasmRigger.init();
       document.getElementById('wasm-dot').className = 'dot ok';
@@ -238,12 +301,6 @@ class AvatarStudioApp {
 
     await this._checkBackend();
     await this._loadSamplesManifest();
-
-    const defaultSample =
-      this.samples.users.find((u) => u.name.toLowerCase() === 'roblox') || this.samples.users[0];
-    if (defaultSample) {
-      await this.loadSampleUser(defaultSample);
-    }
   }
 
   async _checkBackend() {
@@ -258,8 +315,8 @@ class AvatarStudioApp {
         : 'Backend Connected';
     } catch (_) {
       this.backendConnected = false;
-      dot.className = 'dot warn';
-      label.textContent = 'Static Client Mode (WASM)';
+      dot.className = 'dot ok';
+      label.textContent = 'Client Mode (Direct + WASM)';
     }
   }
 
@@ -276,18 +333,24 @@ class AvatarStudioApp {
       this.samples = { users: [], items: [] };
     }
 
-    const userWrap = document.getElementById('sample-user-chips');
-    userWrap.innerHTML = '';
-    for (const u of this.samples.users || []) {
-      const chip = document.createElement('button');
-      chip.className = 'chip';
-      chip.textContent = u.name;
-      chip.addEventListener('click', () => {
-        document.getElementById('input-username').value = u.name;
-        this.loadSampleUser(u);
-      });
-      userWrap.appendChild(chip);
-    }
+    const bindSampleChips = (wrapEl) => {
+      if (!wrapEl) return;
+      wrapEl.innerHTML = '';
+      for (const u of this.samples.users || []) {
+        const chip = document.createElement('button');
+        chip.className = 'chip';
+        chip.textContent = u.name;
+        chip.addEventListener('click', () => {
+          document.getElementById('input-username').value = u.name;
+          document.getElementById('stage-input-username').value = u.name;
+          this.loadSampleUser(u);
+        });
+        wrapEl.appendChild(chip);
+      }
+    };
+
+    bindSampleChips(document.getElementById('sample-user-chips'));
+    bindSampleChips(document.getElementById('stage-sample-chips'));
 
     const itemWrap = document.getElementById('sample-item-chips');
     itemWrap.innerHTML = '';
@@ -324,6 +387,7 @@ class AvatarStudioApp {
   }
 
   async loadSampleUser(sample) {
+    this.clearCurrentCharacter(`Loading ${sample.name}...`);
     try {
       this._toast(`Loading cached 3D avatar ${sample.name}...`);
       const bundle = await loadBundleFromSample(sample);
@@ -331,9 +395,7 @@ class AvatarStudioApp {
         try {
           const prof = await this._fetchApi(`/api/v1/user/detail?u=${encodeURIComponent(sample.name)}`);
           bundle.detail = prof.data;
-        } catch (_) {
-          // Optional metadata enrichment
-        }
+        } catch (_) {}
       }
       this._renderProfileCard('user-profile-slot', {
         title: bundle.detail?.displayName || sample.name,
@@ -342,11 +404,13 @@ class AvatarStudioApp {
       });
       await this.compileAndRender(bundle);
     } catch (err) {
+      this._setStageOverlay(true, 'Failed to Load Sample', err.message);
       this._toast(err.message, true);
     }
   }
 
   async loadSampleItem(sample) {
+    this.clearCurrentCharacter(`Loading Item #${sample.name}...`);
     try {
       this._toast(`Loading cached item #${sample.name}...`);
       const bundle = await loadBundleFromSample(sample);
@@ -357,58 +421,89 @@ class AvatarStudioApp {
       });
       await this.compileAndRender(bundle);
     } catch (err) {
+      this._setStageOverlay(true, 'Failed to Load Item', err.message);
       this._toast(err.message, true);
     }
   }
 
   async loadUserByInput() {
-    const username = document.getElementById('input-username').value.trim();
-    if (!username) return this._toast('Enter a Roblox username first', true);
+    const username =
+      document.getElementById('input-username').value.trim() ||
+      document.getElementById('stage-input-username').value.trim();
+    if (!username) {
+      this.clearCurrentCharacter();
+      return this._toast('Enter a Roblox username or User ID first', true);
+    }
 
-    // If backend isn't connected, try matching cached samples first
+    document.getElementById('input-username').value = username;
+    document.getElementById('stage-input-username').value = username;
+
+    // Immediately remove the old character so it never stays visible
+    this.clearCurrentCharacter(`Loading ${username}...`);
+
     const cachedMatch = (this.samples.users || []).find(
       (u) => u.name.toLowerCase() === username.toLowerCase()
     );
-    if (!this.backendConnected) {
-      if (cachedMatch) return this.loadSampleUser(cachedMatch);
-      return this._toast(
-        'Static GitHub Pages mode: open "API & Auth" to connect a backend, or load cached samples / Local OBJ.',
-        true
-      );
-    }
 
-    try {
-      this._toast(`Fetching ${username} from rblxapi_backend...`);
-      const res = await this._fetchApi(`/api/v1/user/obj3d?u=${encodeURIComponent(username)}`);
-      const bundle = await loadBundleFromBackendData(res.data, username);
-      this._renderProfileCard('user-profile-slot', {
-        title: bundle.detail?.displayName || bundle.name,
-        subtitle: `${res.data.source} • ${bundle.avatar?.playerAvatarType || 'R15'} • ${bundle.textures.length} tex`,
-        imageUrl: bundle.detail?.imageUrl || null,
-      });
-      await this.compileAndRender(bundle);
-    } catch (err) {
-      if (err.code === 'E_ROBLOX_AUTH') {
-        // Fallback: fetch public avatar scales & BrickColors and construct procedural R15/R6 rig
-        try {
-          const profRes = await this._fetchApi(`/api/v1/user/avatar?u=${encodeURIComponent(username)}`);
-          const { detail, avatar } = profRes.data;
-          const bundle = await buildProceduralAvatarBundle(detail.name || username, avatar, detail);
-          this._renderProfileCard('user-profile-slot', {
-            title: `${detail.displayName || username} (Profile Rig)`,
-            subtitle: `${avatar.playerAvatarType} • Live Colors & Scales (Set API Key for full accessories)`,
-            imageUrl: detail.imageUrl,
-          });
-          await this.compileAndRender(bundle);
-          this._toast('Built live R15/R6 rig from public profile (set Roblox API Key in Settings for full 3D hats/meshes).');
-          return;
-        } catch (fallbackErr) {
-          return this._toast(fallbackErr.message, true);
+    // 1. Try local/configured backend first if connected
+    if (this.backendConnected) {
+      try {
+        this._toast(`Fetching ${username} from rblxapi_backend...`);
+        const res = await this._fetchApi(`/api/v1/user/obj3d?u=${encodeURIComponent(username)}`);
+        const bundle = await loadBundleFromBackendData(res.data, username);
+        this._renderProfileCard('user-profile-slot', {
+          title: bundle.detail?.displayName || bundle.name,
+          subtitle: `${res.data.source} • ${bundle.avatar?.playerAvatarType || 'R15'} • ${bundle.textures.length} tex`,
+          imageUrl: bundle.detail?.imageUrl || null,
+        });
+        await this.compileAndRender(bundle);
+        return;
+      } catch (err) {
+        if (err.code !== 'E_ROBLOX_AUTH') {
+          if (cachedMatch) return this.loadSampleUser(cachedMatch);
+          // Fall through to direct browser lookup if backend had transient error
         }
       }
+    }
+
+    // 2. Direct live Roblox lookup in browser (works on GitHub Pages & localhost with zero API key!)
+    try {
+      this._toast(`Fetching live Roblox avatar for "${username}"...`);
+      const live = await fetchLiveUserBundleDirect(username);
+      const bundle = await buildProceduralAvatarBundle(
+        live.detail?.name || username,
+        live.avatar,
+        live.detail,
+        {
+          shirtTex: live.shirtTex,
+          pantsTex: live.pantsTex,
+          tshirtTex: live.tshirtTex,
+          faceTex: live.faceTex,
+          accessories: live.accessories,
+        }
+      );
+
+      const extras = [
+        live.shirtTex ? 'Shirt' : null,
+        live.pantsTex ? 'Pants' : null,
+        live.faceTex ? 'Face' : null,
+        live.accessories.length > 0 ? `${live.accessories.length} Acc` : null,
+      ]
+        .filter(Boolean)
+        .join(' + ');
+
+      this._renderProfileCard('user-profile-slot', {
+        title: `${live.detail?.displayName || username} (@${live.detail?.name || username})`,
+        subtitle: `Live ${live.avatar?.playerAvatarType || 'R15'} • ID ${live.uid}${extras ? ` • ${extras}` : ''}`,
+        imageUrl: live.detail?.imageUrl || null,
+      });
+
+      await this.compileAndRender(bundle);
+    } catch (err) {
       if (cachedMatch) {
         return this.loadSampleUser(cachedMatch);
       }
+      this._setStageOverlay(true, `Could not load "${username}"`, err.message);
       this._toast(err.message, true);
     }
   }
@@ -417,34 +512,55 @@ class AvatarStudioApp {
     const itemId = document.getElementById('input-itemid').value.trim();
     if (!itemId) return this._toast('Enter a catalog Item ID first', true);
 
+    this.clearCurrentCharacter(`Loading Item #${itemId}...`);
     const cachedMatch = (this.samples.items || []).find((i) => i.name === itemId);
-    if (!this.backendConnected) {
-      if (cachedMatch) return this.loadSampleItem(cachedMatch);
-      return this._toast('Static mode: connect backend in API & Auth or use cached item samples.', true);
+
+    if (this.backendConnected) {
+      try {
+        this._toast(`Fetching catalog item #${itemId}...`);
+        const res = await this._fetchApi(`/api/v1/item/obj3d?i=${encodeURIComponent(itemId)}`);
+        const bundle = await loadBundleFromBackendData(res.data, `item_${itemId}`);
+        this._renderProfileCard('item-profile-slot', {
+          title: bundle.detail?.item_name || `Item #${itemId}`,
+          subtitle: `By ${bundle.detail?.creator?.creator_name || 'Creator'} • ${bundle.textures.length} tex`,
+          imageUrl: bundle.detail?.imageUrl || null,
+        });
+        await this.compileAndRender(bundle);
+        return;
+      } catch (_) {}
+    }
+
+    if (cachedMatch) {
+      return this.loadSampleItem(cachedMatch);
     }
 
     try {
-      this._toast(`Fetching catalog item #${itemId}...`);
-      const res = await this._fetchApi(`/api/v1/item/obj3d?i=${encodeURIComponent(itemId)}`);
-      const bundle = await loadBundleFromBackendData(res.data, `item_${itemId}`);
+      const detail = await fetchItemDirect(itemId);
       this._renderProfileCard('item-profile-slot', {
-        title: bundle.detail?.item_name || `Item #${itemId}`,
-        subtitle: `By ${bundle.detail?.creator?.creator_name || 'Creator'} • ${bundle.textures.length} tex`,
-        imageUrl: bundle.detail?.imageUrl || null,
+        title: detail.item_name || `Item #${itemId}`,
+        subtitle: `By ${detail.creator?.creator_name || 'Creator'} • 3D mesh requires Roblox API Key`,
+        imageUrl: detail.imageUrl,
       });
-      await this.compileAndRender(bundle);
+      this._setStageOverlay(
+        true,
+        detail.item_name || `Item #${itemId}`,
+        'Roblox gates uncached 3D catalog item OBJs behind authentication. Configure Roblox API Key in Settings or drop a local .obj/.zip.'
+      );
+      this._toast('Fetched item details; 3D mesh requires Roblox API Key or local OBJ.');
     } catch (err) {
-      if (cachedMatch) return this.loadSampleItem(cachedMatch);
+      this._setStageOverlay(true, `Item #${itemId} Not Found`, err.message);
       this._toast(err.message, true);
     }
   }
 
   async loadLocalFiles(fileList) {
+    this.clearCurrentCharacter('Loading local files...');
     try {
       this._toast('Reading local OBJ/MTL/PNG/ZIP on-device...');
       const bundle = await loadBundleFromFiles(fileList);
       await this.compileAndRender(bundle);
     } catch (err) {
+      this._setStageOverlay(true, 'Invalid Local File', err.message);
       this._toast(err.message, true);
     }
   }
@@ -453,8 +569,10 @@ class AvatarStudioApp {
     const gid = document.getElementById('input-group-id').value.trim();
     const out = document.getElementById('api-inspector-output');
     try {
-      const json = await this._fetchApi(`/api/v1/group/detail?g=${encodeURIComponent(gid)}`);
-      out.textContent = JSON.stringify(json.data, null, 2);
+      const data = this.backendConnected
+        ? (await this._fetchApi(`/api/v1/group/detail?g=${encodeURIComponent(gid)}`)).data
+        : await fetchGroupDirect(gid);
+      out.textContent = JSON.stringify(data, null, 2);
     } catch (err) {
       out.textContent = `Error: ${err.message}`;
     }
@@ -464,8 +582,10 @@ class AvatarStudioApp {
     const uid = document.getElementById('input-game-id').value.trim();
     const out = document.getElementById('api-inspector-output');
     try {
-      const json = await this._fetchApi(`/api/v1/game/detail?u=${encodeURIComponent(uid)}`);
-      out.textContent = JSON.stringify(json.data, null, 2);
+      const data = this.backendConnected
+        ? (await this._fetchApi(`/api/v1/game/detail?u=${encodeURIComponent(uid)}`)).data
+        : await fetchGameDirect(uid);
+      out.textContent = JSON.stringify(data, null, 2);
     } catch (err) {
       out.textContent = `Error: ${err.message}`;
     }
@@ -487,6 +607,7 @@ class AvatarStudioApp {
     const compiled = await compileRiggedScene(bundle, this.wasmRigger, opts);
     this.currentCompiled = compiled;
 
+    this._setStageOverlay(false);
     this.viewport.setCompiledAvatar(compiled);
     this.boneRotations.clear();
     this._syncJointSliders();

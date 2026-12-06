@@ -127,6 +127,11 @@ export class StudioViewport {
     this.frameAvatar();
   }
 
+  clear() {
+    this._clearCurrent();
+    this.manualAngles.clear();
+  }
+
   _clearCurrent() {
     if (this.skeletonHelper) {
       this.scene.remove(this.skeletonHelper);

@@ -416,3 +416,15 @@ test("Three.js OBJ -> WASM Skeleton -> Binary .glb compilation produces valid ri
     w.freeBytes(p)
   );
 });
+
+test("Direct client username lookup resolves Builderman via roproxy.com with CORS", async () => {
+  const { resolveUserIdDirect, fetchGroupDirect } = await import("../js/robloxClient.js");
+  const uid = await resolveUserIdDirect("Builderman");
+  assert.equal(uid, 156);
+
+  const numericUid = await resolveUserIdDirect("156");
+  assert.equal(numericUid, 156);
+
+  const grp = await fetchGroupDirect(17283984);
+  assert.equal(grp.id, 17283984);
+});

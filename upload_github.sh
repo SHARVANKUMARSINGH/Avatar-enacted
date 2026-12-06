@@ -31,23 +31,28 @@ json_get() {
   local key="$2"
   if command -v node >/dev/null 2>&1; then
     node -e '
-      const data = JSON.parse(process.argv[1]);
-      const keys = process.argv[2].split(".");
-      let cur = data;
-      for (const k of keys) cur = cur && cur[k];
-      process.stdout.write(cur != null ? String(cur) : "");
+      try {
+        const data = JSON.parse(process.argv[1]);
+        const keys = process.argv[2].split(".");
+        let cur = data;
+        for (const k of keys) cur = cur && cur[k];
+        process.stdout.write(cur != null ? String(cur) : "");
+      } catch (_) {}
     ' "$json" "$key"
   elif command -v python3 >/dev/null 2>&1; then
     python3 -c '
 import json, sys
-data = json.loads(sys.argv[1])
-cur = data
-for k in sys.argv[2].split("."):
-    cur = cur.get(k) if isinstance(cur, dict) else None
-print("" if cur is None else str(cur), end="")
+try:
+    data = json.loads(sys.argv[1])
+    cur = data
+    for k in sys.argv[2].split("."):
+        cur = cur.get(k) if isinstance(cur, dict) else None
+    print("" if cur is None else str(cur), end="")
+except Exception:
+    pass
 ' "$json" "$key"
   else
-    echo "$json" | sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n1
+    echo "$json" | sed -n "s/.*\"$key\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -n1 || true
   fi
 }
 
@@ -147,9 +152,11 @@ fi
 
 AUTH_B64="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
 git -c "http.https://github.com/.extraheader=AUTHORIZATION: Basic $AUTH_B64" \
-  push -u origin "$BRANCH" --force-with-lease || \
+  fetch origin "$BRANCH" >/dev/null 2>&1 || true
 git -c "http.https://github.com/.extraheader=AUTHORIZATION: Basic $AUTH_B64" \
-  push -u origin "$BRANCH"
+  push -u origin "$BRANCH" || \
+git -c "http.https://github.com/.extraheader=AUTHORIZATION: Basic $AUTH_B64" \
+  push -u origin "$BRANCH" --force-with-lease
 
 echo "[5/5] Configuring & triggering GitHub Pages build..."
 PAGES_GET="$(gh_api GET "/repos/$GH_USER/$ACTUAL_REPO/pages")"
