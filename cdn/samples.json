@@ -1,0 +1,52 @@
+{
+  "users": [
+    {
+      "name": "Faizdzn_3D",
+      "obj": "cdn/user/Faizdzn_3D/Faizdzn_3D.obj",
+      "mtl": "cdn/user/Faizdzn_3D/Faizdzn_3D.mtl",
+      "textures": [
+        "cdn/user/Faizdzn_3D/Faizdzn_3D_Tex1.png",
+        "cdn/user/Faizdzn_3D/Faizdzn_3D_Tex2.png",
+        "cdn/user/Faizdzn_3D/Faizdzn_3D_Tex3.png"
+      ]
+    },
+    {
+      "name": "KrikGT",
+      "obj": "cdn/user/KrikGT/KrikGT.obj",
+      "mtl": "cdn/user/KrikGT/KrikGT.mtl",
+      "textures": [
+        "cdn/user/KrikGT/KrikGT_Tex1.png",
+        "cdn/user/KrikGT/KrikGT_Tex2.png"
+      ]
+    },
+    {
+      "name": "Roblox",
+      "obj": "cdn/user/Roblox/Roblox.obj",
+      "mtl": "cdn/user/Roblox/Roblox.mtl",
+      "textures": [
+        "cdn/user/Roblox/Roblox_Tex1.png",
+        "cdn/user/Roblox/Roblox_Tex2.png",
+        "cdn/user/Roblox/Roblox_Tex3.png",
+        "cdn/user/Roblox/Roblox_Tex4.png"
+      ]
+    }
+  ],
+  "items": [
+    {
+      "name": "13385995765",
+      "obj": "cdn/item/13385995765/13385995765.obj",
+      "mtl": "cdn/item/13385995765/13385995765.mtl",
+      "textures": [
+        "cdn/item/13385995765/13385995765_Tex1.png"
+      ]
+    },
+    {
+      "name": "14027904338",
+      "obj": "cdn/item/14027904338/14027904338.obj",
+      "mtl": "cdn/item/14027904338/14027904338.mtl",
+      "textures": [
+        "cdn/item/14027904338/14027904338_Tex1.png"
+      ]
+    }
+  ]
+}

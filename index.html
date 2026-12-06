@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Avatar Enacted — WebAssembly Roblox Rig & Prisma3D GLB Studio</title>
+  <link rel="stylesheet" href="./css/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/three.module.js",
+        "three/addons/": "./vendor/three/addons/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">AE</div>
+      <div>
+        <div class="brand-title">Avatar Enacted</div>
+        <div class="brand-sub">WebAssembly R15/R6 Auto-Rigger • Three.js Texture Combiner • Prisma3D .glb Compiler</div>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <div class="pill" id="wasm-pill">
+        <span class="dot warn" id="wasm-dot"></span>
+        <span id="wasm-label">WASM Initializing...</span>
+      </div>
+      <div class="pill" id="api-pill">
+        <span class="dot" id="api-dot"></span>
+        <span id="api-label">Detecting Backend...</span>
+      </div>
+      <button class="btn btn-sm" id="btn-open-settings">API &amp; Auth</button>
+    </div>
+  </header>
+
+  <div class="toast" id="toast"></div>
+
+  <main class="workspace">
+    <!-- Left Sidebar: Sources + Rig Compiler -->
+    <aside class="panel">
+      <div class="card">
+        <div class="card-title">
+          <span>1. Load Source Asset</span>
+        </div>
+
+        <div class="tabs">
+          <button class="tab-btn active" data-tab="avatar">Avatar</button>
+          <button class="tab-btn" data-tab="item">Item</button>
+          <button class="tab-btn" data-tab="upload">Local</button>
+          <button class="tab-btn" data-tab="api">API</button>
+        </div>
+
+        <!-- Avatar Tab -->
+        <div class="tab-pane active" id="tab-avatar">
+          <div class="input-row">
+            <input type="text" id="input-username" placeholder="Roblox Username (e.g. Roblox)" value="Roblox" />
+            <button class="btn btn-primary" id="btn-fetch-user">Load</button>
+          </div>
+          <div class="field-header">
+            <span>Cached &amp; Sample Avatars</span>
+          </div>
+          <div class="chip-grid" id="sample-user-chips"></div>
+          <div id="user-profile-slot"></div>
+        </div>
+
+        <!-- Item Tab -->
+        <div class="tab-pane" id="tab-item">
+          <div class="input-row">
+            <input type="text" id="input-itemid" placeholder="Catalog Asset ID (e.g. 13385995765)" value="13385995765" />
+            <button class="btn btn-primary" id="btn-fetch-item">Load</button>
+          </div>
+          <div class="field-header">
+            <span>Cached Catalog Items</span>
+          </div>
+          <div class="chip-grid" id="sample-item-chips"></div>
+          <div id="item-profile-slot"></div>
+        </div>
+
+        <!-- Local Upload Tab -->
+        <div class="tab-pane" id="tab-upload">
+          <div class="dropzone" id="dropzone">
+            <div style="font-weight:700;margin-bottom:4px;">Drop .ZIP or .OBJ + .MTL + .PNG</div>
+            <div style="font-size:11px;color:var(--text-muted);">
+              Runs 100% locally in WebAssembly on your device — zero server upload.
+            </div>
+            <input type="file" id="file-input" multiple accept=".obj,.mtl,.png,.jpg,.jpeg,.webp,.zip" hidden />
+          </div>
+          <button class="btn btn-sm" id="btn-pick-files">Choose Files from Device</button>
+        </div>
+
+        <!-- Roblox Group/Game API Tab -->
+        <div class="tab-pane" id="tab-api">
+          <div class="input-row">
+            <input type="text" id="input-group-id" placeholder="Group ID (e.g. 17283984)" value="17283984" />
+            <button class="btn btn-sm" id="btn-fetch-group">Group</button>
+          </div>
+          <div class="input-row">
+            <input type="text" id="input-game-id" placeholder="Universe ID (e.g. 383310974)" value="383310974" />
+            <button class="btn btn-sm" id="btn-fetch-game">Game</button>
+          </div>
+          <div class="json-box" id="api-inspector-output">Query Group or Game details via rblxapi_backend...</div>
+        </div>
+      </div>
+
+      <!-- Rig & Prisma3D Compiler Options -->
+      <div class="card">
+        <div class="card-title">
+          <span>2. WASM Rig &amp; Prisma3D Options</span>
+        </div>
+
+        <div class="field">
+          <div class="field-header"><span>Export Architecture</span></div>
+          <select id="select-export-mode">
+            <option value="skinned-atlas" selected>Unified SkinnedMesh + Combined Atlas (Prisma3D Best)</option>
+            <option value="rigid-hierarchy">Rigid Bone Hierarchy + Combined Atlas</option>
+            <option value="static-atlas">Static Merged Mesh + Combined Atlas</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <span>Target Height (Grounded Y=0)</span>
+            <span class="field-val" id="val-height">2.20 m</span>
+          </div>
+          <input type="range" id="range-height" min="1.0" max="6.0" step="0.1" value="2.2" />
+        </div>
+
+        <div class="field">
+          <div class="field-header">
+            <span>Smooth Joint Weight Blending</span>
+            <span class="field-val" id="val-blend">25%</span>
+          </div>
+          <input type="range" id="range-blend" min="0" max="100" step="5" value="25" />
+        </div>
+
+        <div class="field">
+          <div class="field-header"><span>Combined Texture Atlas Size</span></div>
+          <select id="select-atlas-size">
+            <option value="1024" selected>1024 × 1024 (Fast &amp; Mobile Safe)</option>
+            <option value="2048">2048 × 2048 (Ultra Sharp)</option>
+          </select>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="chk-face-front" checked />
+          <span>Rotate 180° Y to face +Z (Prisma3D Front)</span>
+        </label>
+
+        <button class="btn btn-primary" id="btn-recompile">Re-Compile Rig in WebAssembly</button>
+      </div>
+    </aside>
+
+    <!-- Center 3D Studio Viewport -->
+    <section class="viewport-wrap">
+      <div id="viewport-canvas"></div>
+
+      <div class="hud-top">
+        <div class="hud-group" id="pose-group">
+          <button class="hud-btn active" data-pose="rest">T-Pose (Rest)</button>
+          <button class="hud-btn" data-pose="idle">Idle</button>
+          <button class="hud-btn" data-pose="walk">Walk</button>
+          <button class="hud-btn" data-pose="wave">Wave</button>
+          <button class="hud-btn" data-pose="action">Action</button>
+        </div>
+
+        <div class="hud-group">
+          <button class="hud-btn active" id="btn-toggle-bones">Bones</button>
+          <button class="hud-btn" id="btn-toggle-wire">Wireframe</button>
+          <button class="hud-btn" id="btn-toggle-spin">Turntable</button>
+          <button class="hud-btn" id="btn-frame-cam">Frame</button>
+        </div>
+      </div>
+
+      <div class="hud-bottom">
+        <div class="stats-box">
+          <div class="stat-item">
+            <span class="stat-label">Rig Structure</span>
+            <span class="stat-value" id="stat-rig">—</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">Triangles</span>
+            <span class="stat-value" id="stat-tris">—</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">WASM Rig Time</span>
+            <span class="stat-value" id="stat-wasm-ms">—</span>
+          </div>
+          <div class="stat-item">
+            <span class="stat-label">Atlas Combine</span>
+            <span class="stat-value" id="stat-atlas-ms">—</span>
+          </div>
+        </div>
+
+        <div class="export-bar">
+          <button class="btn btn-sm" id="btn-download-atlas" disabled>Atlas .PNG</button>
+          <button class="btn btn-sm" id="btn-download-zip" disabled>Source .ZIP</button>
+          <button class="btn btn-success" id="btn-export-glb" disabled>Export .glb for Prisma3D</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Sidebar: Texture Atlas + Bone Hierarchy + Manual Joint Pose -->
+    <aside class="panel panel-right">
+      <div class="card">
+        <div class="card-title">
+          <span>3. Combined Texture Atlas</span>
+          <span id="atlas-dim-badge" style="color:var(--accent);">—</span>
+        </div>
+        <div class="atlas-preview-box" id="atlas-preview-box">
+          <span style="color:var(--text-dim);font-size:11px;">No texture compiled yet</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>4. Bone Hierarchy &amp; Joint Test</span>
+          <button class="btn btn-sm" id="btn-reset-pose">Reset</button>
+        </div>
+        <div class="bone-list" id="bone-list"></div>
+
+        <div class="field">
+          <div class="field-header">
+            <span id="selected-bone-label">Selected: Head</span>
+          </div>
+          <div class="field-header"><span>Pitch (X)</span><span class="field-val" id="val-rot-x">0°</span></div>
+          <input type="range" id="rot-x" min="-150" max="150" step="1" value="0" />
+          <div class="field-header"><span>Yaw (Y)</span><span class="field-val" id="val-rot-y">0°</span></div>
+          <input type="range" id="rot-y" min="-150" max="150" step="1" value="0" />
+          <div class="field-header"><span>Roll (Z)</span><span class="field-val" id="val-rot-z">0°</span></div>
+          <input type="range" id="rot-z" min="-150" max="150" step="1" value="0" />
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>Prisma3D Export Checklist</span></div>
+        <ul class="checklist">
+          <li>Grounded at origin (0, 0, 0) facing +Z</li>
+          <li>Single Root bone in glTF scene graph</li>
+          <li>RGBA BaseColor atlas embedded inside .glb</li>
+          <li>Normalized uint16 JOINTS_0 + WEIGHTS_0</li>
+          <li>Stripped Roblox map_d transparency artifacts</li>
+        </ul>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settings-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <span>Backend API &amp; Roblox Credentials</span>
+        <button class="btn btn-sm" id="btn-close-settings">Close</button>
+      </div>
+      <div class="note">
+        Roblox's 3D thumbnail API requires authentication for live non-cached avatars.
+        When hosted on GitHub Pages, point Backend URL to your running <code>rblxapi_backend</code> server (or leave empty when running locally on localhost:3000).
+      </div>
+      <div class="field">
+        <div class="field-header"><span>Backend API Base URL (optional)</span></div>
+        <input type="url" id="cfg-api-base" placeholder="Leave empty for same-origin, or e.g. http://localhost:3000" />
+      </div>
+      <div class="field">
+        <div class="field-header"><span>Roblox Open Cloud API Key (x-api-key, optional)</span></div>
+        <input type="password" id="cfg-roblox-key" placeholder="Saved only in your browser localStorage" />
+      </div>
+      <div class="field">
+        <div class="field-header"><span>Roblox .ROBLOSECURITY Cookie (optional)</span></div>
+        <input type="password" id="cfg-roblox-cookie" placeholder="Saved only in your browser localStorage" />
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn btn-sm" id="btn-clear-settings">Clear</button>
+        <button class="btn btn-primary" id="btn-save-settings">Save &amp; Reconnect</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./vendor/jszip/jszip.min.js"></script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -1,11 +1,13 @@
 {
   "name": "rblxchar_down",
-  "version": "1.0.0",
-  "description": "e",
-  "main": "index.js",
+  "version": "2.0.0",
+  "description": "Avatar Enacted — rblxapi_backend with WebAssembly R15/R6 auto-rigger, Three.js texture atlas combiner, and Prisma3D .glb exporter",
+  "main": "app.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "dev": "node app.js"
+    "test": "node --test tests/verify.test.js",
+    "dev": "node app.js",
+    "start": "node app.js",
+    "build:wasm": "asc wasm/rblx_rigger.ts --outFile wasm/rblx_rigger.wasm --runtime stub --optimize --noAssert"
   },
   "author": "",
   "license": "ISC",
@@ -15,5 +17,9 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "jszip": "^3.10.1"
+  },
+  "devDependencies": {
+    "assemblyscript": "^0.28.21",
+    "three": "^0.187.0"
   }
 }

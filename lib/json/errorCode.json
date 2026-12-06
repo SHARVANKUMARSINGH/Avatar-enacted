@@ -9,7 +9,9 @@
       "E_GAMENOTFOUND": ["Requested game not found!", 404],
       "E_GROUPNOTFOUND": ["Requested group not found!", 404],
       "E_FORBIDDEN": ["You're restricted for viewing this content!", 403],
-      "E_FIELDEMPTY": ["Please fill the requirement fields!", 400]
+      "E_FIELDEMPTY": ["Please fill the requirement fields!", 400],
+      "E_ROBLOX_AUTH": ["Roblox 3D thumbnail endpoint requires authentication (configure ROBLOX_API_KEY, ROBLOX_OAUTH_TOKEN, or ROBLOX_COOKIE, or load a cached/local OBJ).", 401],
+      "E_INVALID_INPUT": ["Invalid or unsafe input parameter!", 400]
     }
   }
 }

@@ -1,50 +1,78 @@
-const path = require("path");
-const fs = require("fs");
-// const config = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../config.json"))).cdnDir;
-const config = process.env.CDNDIR;
-let resp = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../lib/json/response.json"))).resp;
-
-let RBX = require("../lib/rblx.js");
-const RBXException = require("../lib/error.js");
-
-RBX = new RBX(config);
+const {
+  rbx,
+  extractAuthFromReq,
+  requireField,
+  formatBundleForJson,
+  sendOk,
+} = require("../lib/controllerUtils.js");
 
 class userController {
   async getUserAvatar(req, res, next) {
-    const username = req.query.u;
-    
     try {
-      if(username == null || username.length < 1) {
-        throw new RBXException("E_FIELDEMPTY");
-      }
-      
-      const zipData = await RBX.zipUserObjtoBuffer(username);
-      
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', `attachment; filename=user_${username}.zip`);
-  
+      const username = requireField(req.query.u);
+      const auth = extractAuthFromReq(req);
+      const zipData = await rbx.zipUserObjtoBuffer(username, auth);
+
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader("Content-Disposition", `attachment; filename=user_${username}.zip`);
       res.send(zipData);
-    } catch(err) {
+    } catch (err) {
       next(err);
     }
   }
-  
+
   async getUserDetail(req, res, next) {
-    const username = req.query.u;
-    
     try {
-      if(username == null || username.length < 1) {
-        throw new RBXException("E_FIELDEMPTY");
+      const username = requireField(req.query.u);
+      const uid = await rbx.getUIDbyUsername(username);
+      const detail = await rbx.uidDetail(uid);
+      return sendOk(res, `Successfully fetched ${username}'s detail!`, detail);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getUserAvatarProfile(req, res, next) {
+    try {
+      const username = requireField(req.query.u);
+      const uid = await rbx.getUIDbyUsername(username);
+      const [detail, avatar] = await Promise.all([
+        rbx.uidDetail(uid),
+        rbx.getUserAvatarProfile(uid),
+      ]);
+      return sendOk(res, `Successfully fetched ${username}'s avatar profile!`, {
+        detail,
+        avatar,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getUserObj3D(req, res, next) {
+    try {
+      const username = requireField(req.query.u);
+      const auth = extractAuthFromReq(req);
+      const bundle = await rbx.getUserObjBundle(username, auth);
+
+      let detail = null;
+      let avatar = null;
+      try {
+        const uid = await rbx.getUIDbyUsername(bundle.canonicalName || username);
+        [detail, avatar] = await Promise.all([
+          rbx.uidDetail(uid),
+          rbx.getUserAvatarProfile(uid),
+        ]);
+      } catch (_) {
+        // Optional metadata enrichment if offline or custom cached username
       }
-      
-      const uid = await RBX.getUIDbyUsername(username);
-      const detail = await RBX.uidDetail(uid);
-      
-      resp['message'] = `Successfully catch ${username}'s detail!`;
-      resp['data'] = detail;
-      
-      return res.json(resp);
-    } catch(err) {
+
+      return sendOk(res, `Successfully loaded 3D OBJ bundle for ${username}!`, {
+        ...formatBundleForJson(bundle),
+        detail,
+        avatar,
+      });
+    } catch (err) {
       next(err);
     }
   }
